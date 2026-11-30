@@ -3,6 +3,7 @@
 // network; the attestation names the chain, the contract, the round and the game's seed.
 
 import { config } from "./config";
+import { simFingerprint } from "../game/fingerprint";
 
 export interface Attestation {
   proof: string;
@@ -28,6 +29,15 @@ export function verifierReason(error: string | undefined, status: number): strin
   return `the verifier answered ${status}`;
 }
 
+/** The verifier's simulation fingerprint (GET /key), or null when it does not say (an older verifier) or cannot be reached. */
+export async function verifierSim(fetchFn: typeof fetch = fetch): Promise<string | null> {
+  try {
+    const res = await fetchFn(`${config.verifierUrl}/key`);
+    const body = (await res.json()) as { sim?: unknown };
+    return typeof body.sim === "string" ? body.sim : null;
+  } catch { return null; }
+}
+
 /** `round` is the round the score is for; the contract packs its own round number, so a mismatch is refused. */
 export async function requestAttestation(player: string, score: number, game: GameRecord, round: number, fetchFn: typeof fetch = fetch): Promise<Attestation> {
   if (!config.verifierUrl) throw new Error("no score verifier configured");
@@ -37,7 +47,13 @@ export async function requestAttestation(player: string, score: number, game: Ga
     body: JSON.stringify({ chainId: config.chainId, contract: config.contractAddress, player, score, round, seed: game.seed, log: game.log }),
   });
   const body = (await res.json().catch(() => ({}))) as Partial<Attestation> & { error?: string };
-  if (!res.ok) throw new VerifierError(verifierReason(body.error, res.status));
+  if (!res.ok) {
+    // A replay that scored differently usually means the verifier was bundled from another version of the game.
+    if (/replay scored/.test(body.error ?? "") && (await verifierSim(fetchFn)) !== simFingerprint()) {
+      throw new VerifierError("the verifier runs a different version of the game; try again once it is updated");
+    }
+    throw new VerifierError(verifierReason(body.error, res.status));
+  }
   if (typeof body.proof !== "string" || typeof body.expires !== "number") throw new Error("bad verifier answer");
   return body as Attestation;
 }

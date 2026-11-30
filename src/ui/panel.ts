@@ -39,8 +39,8 @@ export interface PanelActions {
   buyTicket(): void;
   submitScore(): void;
   endRound(): void;
-  /** Admin: set the round length and reschedule the current round to end that long from now. */
-  setRoundLength(hours: number): void;
+  /** Admin: set the round length (seconds) and reschedule the current round to end that long from now. */
+  setRoundLength(seconds: number): void;
   /** Claim today's Advent door with the pending game. */
   claimAdvent(): void;
   switchNetwork(name: NetworkName): void;
@@ -49,13 +49,16 @@ export interface PanelActions {
 /** The TzKT alias when the account has one, otherwise the shortened address. */
 export const displayName = (address: string): string => esc(aliasOf(address) ?? shortAddress(address));
 
-/** The name as a link to the account on the network's TzKT explorer, opening in a new tab. */
+/**
+ * The name as a link to the account on the network's TzKT explorer, opening in a new tab. Addresses are
+ * validated where they are read, and escaped and URL-encoded here as well, since they come from a node or an indexer.
+ */
 const explorerLink = (address: string, text = displayName(address)): string =>
-  !config.explorer ? `<span title="${address}">${text}</span>` : `<a href="${config.explorer}/${address}" target="_blank" rel="noopener" title="${address} on TzKT">${text}</a>`;
+  !config.explorer ? `<span title="${esc(address)}">${text}</span>` : `<a href="${esc(`${config.explorer}/${encodeURIComponent(address)}`)}" target="_blank" rel="noopener" title="${esc(address)} on TzKT">${text}</a>`;
 
 /** TzKT's picture for an account (its logo when it has one, else a generated identicon), the same service for every network. */
 const avatar = (address: string): string =>
-  `<img class="avatar" src="https://services.tzkt.io/v1/avatars/${address}" alt="" width="18" height="18" loading="lazy">`;
+  `<img class="avatar" src="https://services.tzkt.io/v1/avatars/${esc(encodeURIComponent(address))}" alt="" width="18" height="18" loading="lazy">`;
 
 /** HTML-escapes text from outside the app (TzKT aliases, status lines) before it goes into innerHTML. */
 export const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -75,6 +78,8 @@ export class Panel {
   private readonly root: HTMLElement;
   /** Typed-but-not-submitted input values, kept across re-renders. */
   private readonly drafts: Record<string, string> = {};
+  /** The state last rendered, for actions that need it (the round length as stored). */
+  private last: PanelState | null = null;
 
   constructor(root: HTMLElement, private readonly actions: PanelActions) {
     this.root = root;
@@ -100,8 +105,10 @@ export class Panel {
       }
       const action = btn.dataset.action as Exclude<keyof PanelActions, "switchNetwork">;
       if (action === "setRoundLength") {
-        const hours = Number(this.drafts.roundLength ?? this.root.querySelector<HTMLInputElement>("[data-field=roundLength]")?.value);
-        if (hours > 0) this.actions.setRoundLength(hours);
+        // Untouched box: keep the stored length to the second (it may not be a whole number of hours).
+        const draft = this.drafts.roundLength;
+        const seconds = draft === undefined ? this.last?.storage?.roundLength : Math.round(Number(draft) * 3600);
+        if (seconds !== undefined && Number.isFinite(seconds) && seconds > 0) this.actions.setRoundLength(seconds);
         return;
       }
       this.actions[action]();
@@ -109,6 +116,7 @@ export class Panel {
   }
 
   render(s: PanelState): void {
+    this.last = s;
     const me = s.address;
     const ticket = me ? s.badges?.ticket ?? null : null;
     const hasTicket = ticket !== null;
@@ -144,17 +152,18 @@ export class Panel {
       const deadline = over
         ? `<span class="danger" title="${endsAt}">over · awaiting payout</span>`
         : `<span title="${endsAt}">ends in ${formatDuration(st.roundEnds - Date.now())}</span>`;
-      const roundLengthHours = String(Math.max(1, Math.round(st.roundLength / 3600)));
+      const roundLengthHours = String(Math.round(st.roundLength / 36) / 100);
       const canPayOut = isAdmin || (me && over);
       poolHtml = `
         <div class="row"><span>Round ${st.round}</span>${deadline}</div>
         <div class="row"><span>Prize pool</span><span class="big">${formatTez(st.pool)}</span></div>
         <div class="row"><span>Entry fee</span><span>${formatTez(st.entryFee)}</span></div>
         <div class="row">
-          <span>${over ? `Next ticket pays out and starts round ${st.round + 1}` : hasTicket ? `Ticket held · best ${ticket ?? 0}` : `<span class="free">Free play</span>`}</span>
+          <span>${over ? `Next ticket settles it and starts round ${st.round + 1}` : hasTicket ? `Ticket held · best ${ticket ?? 0}` : `<span class="free">Free play</span>`}</span>
           <button data-action="buyTicket" ${dis} ${!me ? "disabled" : ""}>${hasTicket && !over ? "Top up pool" : "Buy ticket"}</button>
         </div>
         ${hasTicket ? "" : `<p class="muted">${me ? "Buy a ticket to submit your score." : "Connect your wallet and buy a ticket to submit your score."}</p>`}
+        ${st.legacy ? "" : `<p class="muted">The best score above 0 at the deadline takes the pool. If nobody scores, it carries over to the next round.</p>`}
         ${s.pendingScore !== null && hasTicket && s.pendingScore > (ticket ?? 0)
           ? s.pendingGame && s.prescribedSeed !== null && s.pendingGame.seed !== s.prescribedSeed
             ? `<div class="row"><span class="muted">New best ${s.pendingScore}, but that game was played before your ticket or in another round; play again to submit</span></div>`
@@ -168,12 +177,12 @@ export class Panel {
         ${canPayOut ? `<div class="row"><span class="muted">${isAdmin ? "You are the admin" : "Deadline passed"}</span>
                <button class="secondary" data-action="endRound" ${dis}>End round &amp; pay out</button></div>` : ""}
         ${isAdmin ? `<div class="row"><label class="muted">Round length
-               <input data-field="roundLength" type="number" min="1" step="1" value="${this.drafts.roundLength ?? roundLengthHours}" ${dis}> h</label>
+               <input data-field="roundLength" type="number" min="0.01" step="any" value="${this.drafts.roundLength ?? roundLengthHours}" ${dis}> h</label>
                <button class="secondary" data-action="setRoundLength" ${dis}>Schedule</button></div>` : ""}`;
     }
 
     const badgesHtml = hasContract() ? this.badges(s, me) : "";
-    const adventHtml = hasContract() && s.storage ? this.advent(s, me, hasTicket) : "";
+    const adventHtml = hasContract() && s.storage ? this.advent(s, me, hasTicket, over) : "";
 
     // One table: the round's on-chain scores and the stand-in entries ranked together (src/data/leaderboard.json),
     // the latter dimmed and dropped once the same address holds a real ticket.
@@ -205,7 +214,7 @@ export class Panel {
   }
 
   /** The Advent calendar: shown from 1 December until the end of the month. */
-  private advent(s: PanelState, me: string | null, hasTicket: boolean): string {
+  private advent(s: PanelState, me: string | null, hasTicket: boolean, over: boolean): string {
     const st = s.storage!;
     // ?preview=advent shows the calendar as if today were 1 December (claims still follow the chain clock).
     const preview = new URLSearchParams(location.search).get("preview") === "advent";
@@ -219,7 +228,10 @@ export class Panel {
         <img src="${adventImageUrl(day, import.meta.env.BASE_URL + "badges/")}" alt="Door ${day + 1}" loading="lazy"><figcaption>${day + 1}</figcaption></figure>`;
     }).join("");
     const seeded = s.pendingGame !== null && s.prescribedSeed !== null && s.pendingGame.seed === s.prescribedSeed;
-    const canClaim = !preview && me && hasTicket && today !== null && !owned(today) && s.pendingScore !== null && s.pendingScore > ADVENT_THRESHOLD && seeded;
+    const canClaim = !preview && me && hasTicket && !over && today !== null && !owned(today) && s.pendingScore !== null && s.pendingScore > ADVENT_THRESHOLD && seeded;
+    // Today's door seed already counted for the leaderboard in an earlier round: main.ts prescribes the round seed instead.
+    const doorRound = s.badges?.doorRound ?? null;
+    const doorSpent = doorRound !== null && doorRound !== st.round;
     const caption = preview
       ? "Preview: this is how the calendar will look from 1 December."
       : today === null
@@ -228,6 +240,7 @@ export class Panel {
       : owned(today) ? `Door ${today + 1} is yours. Come back tomorrow.`
       : !hasTicket ? `Buy a ticket and score over ${ADVENT_THRESHOLD} today to open door ${today + 1}.`
       : canClaim ? `<span>Scored ${s.pendingScore}: door ${today + 1} is open</span>`
+      : doorSpent ? `Today's door game already counted in round ${doorRound}. Games today count for round ${st.round}'s leaderboard, not door ${today + 1}.`
       : `Score over ${ADVENT_THRESHOLD} today to open door ${today + 1}.`;
     return `<section><h2>Advent calendar</h2><div class="advent">${doors}</div>
       <div class="row"><span class="muted">${caption}</span>${canClaim ? `<button data-action="claimAdvent" ${s.busy ? "disabled" : ""}>Claim door ${today! + 1}</button>` : ""}</div></section>`;

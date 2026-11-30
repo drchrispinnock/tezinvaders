@@ -13,11 +13,20 @@ createServer((req, res) => {
   let body = "";
   let tooLarge = false;
   req.on("data", (chunk: Buffer) => {
-    if (body.length + chunk.length > MAX_BODY_BYTES) { tooLarge = true; req.destroy(); return; }
+    if (tooLarge) return;
+    if (body.length + chunk.length > MAX_BODY_BYTES) {
+      // Answer 413 now and stop reading; the connection closes once the reply is sent.
+      tooLarge = true;
+      body = "";
+      res.writeHead(413, { ...CORS_HEADERS, Connection: "close" });
+      res.end(JSON.stringify({ error: "request too large" }), () => req.destroy());
+      return;
+    }
     body += chunk.toString("utf8");
   });
   req.on("end", () => {
-    void handle(req.method ?? "GET", new URL(req.url ?? "/", "http://x").pathname, tooLarge ? "x".repeat(MAX_BODY_BYTES + 1) : body, keys)
+    if (tooLarge) return;
+    void handle(req.method ?? "GET", new URL(req.url ?? "/", "http://x").pathname, body, keys)
       .then((r) => { res.writeHead(r.status, CORS_HEADERS); res.end(r.body); });
   });
 }).listen(port, () => console.log(`verifier listening on http://localhost:${port}`));

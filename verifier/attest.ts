@@ -13,13 +13,20 @@
 // The octez.js packages are CommonJS to Node, so they are default-imported and destructured.
 import michelCodec, { type MichelsonData, type MichelsonType } from "@tezos-x/octez.js-michel-codec";
 import signer from "@tezos-x/octez.js-signer";
+import utils from "@tezos-x/octez.js-utils";
 const { packDataBytes } = michelCodec;
 const { InMemorySigner } = signer;
+const { encodeExpr } = utils;
 import { decodeLog, replay } from "../src/game/sim.ts";
 
 export const ATTESTATION_TTL_S = 15 * 60;
-/** Longest game the verifier will replay: 300,000 ticks is about 83 minutes at 60 Hz. */
-export const MAX_TICKS = 300_000;
+/**
+ * Longest game the verifier will replay: 2,160,000 ticks is 10 hours at 60 Hz, a few seconds of replay,
+ * and its run-length log stays well inside MAX_BODY_BYTES for any human input rate.
+ */
+export const MAX_TICKS = 2_160_000;
+/** Each eligibility lookup gives up after this long, so a hanging indexer or node cannot hold the verifier. */
+export const LOOKUP_TIMEOUT_MS = 3_000;
 
 export interface Claim {
   chainId: string;
@@ -56,23 +63,58 @@ export interface Attestation {
 export class ClaimError extends Error {}
 
 /** What the verifier knows about a chain: the one contract it attests for, and where to check tickets. */
-export interface KnownNetwork { chainId: string; contractAddress: string; tzktApi: string }
+export interface KnownNetwork { chainId: string; contractAddress: string; tzktApi: string; rpcUrl?: string }
+
+type Answer = "yes" | "no" | "unknown";
+
+/** TzKT's view: is the player a key of the current scores big map? */
+async function tzktHasTicket(net: KnownNetwork, player: string, fetchFn: typeof fetch): Promise<Answer> {
+  try {
+    const res = await fetchFn(`${net.tzktApi}/v1/contracts/${net.contractAddress}/bigmaps/scores/keys/${player}?select=active`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
+    if (res.status === 204 || res.status === 404) return "no";
+    if (!res.ok) return "unknown";
+    const active = await res.json();
+    return active === true ? "yes" : active === false ? "no" : "unknown";
+  } catch { return "unknown"; }
+}
+
+/** A right comb as the node may give it, nested or flat. */
+interface Micheline { prim?: string; args?: Micheline[]; int?: string }
+const flatComb = (n: Micheline): Micheline[] => n.prim === "Pair" && n.args ? n.args.flatMap((a, i) => (i === n.args!.length - 1 ? flatComb(a) : [a])) : [n];
+/** Position of the scores big map in the storage comb (0-based; see the field list in contract/tezinvaders.tz). */
+const SCORES_FIELD = 9;
+
+/** The node's view, read straight from the scores big map, for when TzKT says no or does not answer. */
+async function rpcHasTicket(net: KnownNetwork, player: string, fetchFn: typeof fetch): Promise<Answer> {
+  if (!net.rpcUrl) return "unknown";
+  try {
+    const head = `${net.rpcUrl}/chains/main/blocks/head/context`;
+    const res = await fetchFn(`${head}/contracts/${net.contractAddress}/storage`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
+    if (!res.ok) return "unknown";
+    const id = flatComb((await res.json()) as Micheline)[SCORES_FIELD]?.int;
+    if (!id || !/^\d+$/.test(id)) return "unknown";
+    const key = encodeExpr(packDataBytes({ string: player }, { prim: "address" }).bytes);
+    const entry = await fetchFn(`${head}/big_maps/${id}/${key}`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
+    return entry.ok ? "yes" : entry.status === 404 ? "no" : "unknown";
+  } catch { return "unknown"; }
+}
 
 /**
  * Cheap eligibility checks before the (expensive) replay: the claim must name a configured contract
- * for its chain, and the player must hold a ticket there (a key in the scores big map, via TzKT).
- * Keeps anonymous callers from spending the verifier's compute. Returns the reason to refuse, or null.
+ * for its chain, and the player must hold a ticket there (a key in the scores big map). TzKT answers
+ * first; a "no" or no answer is checked against the node, so one lying or hanging service cannot
+ * shut a player out. Keeps anonymous callers from spending the verifier's compute. Returns the reason
+ * to refuse, or null. When neither service answers the check is skipped: the contract checks the
+ * ticket anyway, and honest players must not be blocked by an outage.
  */
 export async function checkEligibility(req: AttestRequest, networks: readonly KnownNetwork[], fetchFn: typeof fetch): Promise<string | null> {
   const net = networks.find((n) => n.chainId === req.chainId && n.contractAddress && n.contractAddress === req.contract);
   if (!net) return "unknown chain or contract";
-  try {
-    const res = await fetchFn(`${net.tzktApi}/v1/contracts/${net.contractAddress}/bigmaps/scores/keys/${req.player}?select=active`);
-    if (res.status === 204 || res.status === 404) return "no ticket";
-    if (!res.ok) return null;                       // indexer trouble must not block honest players
-    const active = await res.json();
-    return active === false ? "no ticket" : null;
-  } catch { return null; }
+  const tzkt = await tzktHasTicket(net, req.player, fetchFn);
+  if (tzkt === "yes") return null;
+  const rpc = await rpcHasTicket(net, req.player, fetchFn);
+  if (rpc !== "unknown") return rpc === "yes" ? null : "no ticket";
+  return tzkt === "no" ? "no ticket" : null;
 }
 
 const ATTESTATION_TYPE: MichelsonType = {

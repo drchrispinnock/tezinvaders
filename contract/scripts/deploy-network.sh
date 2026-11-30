@@ -24,6 +24,9 @@ VERIFIER="${VERIFIER:?set VERIFIER to the verifier public key, edpk… (or VERIF
 
 admin_addr=$(octez-client -E "$RPC" show address "$ADMIN" 2>/dev/null | awk '/Hash/{print $2}')
 balance=$(curl -sS -m 15 "$RPC/chains/main/blocks/head/context/contracts/$admin_addr/balance" | tr -d '"')
+# The node's answer must be a plain number before it goes anywhere near $(( )), which would evaluate
+# anything else as an expression (including command substitutions in array subscripts).
+if ! [[ "$balance" =~ ^[0-9]{1,20}$ ]]; then echo "the RPC did not answer the admin's balance with a number" >&2; exit 1; fi
 echo "$NAME: rpc $RPC, admin $admin_addr has $((balance / 1000000)).$(printf '%06d' $((balance % 1000000))) tez"
 if [ "${balance:-0}" -lt 5000000 ]; then
   echo "The admin needs at least 5 tez on $NAME to originate.${FAUCET:+ Faucet: $FAUCET}" >&2
@@ -33,13 +36,17 @@ fi
 
 wait=""; [ "$LAYER" = l2 ] && wait="--no-wait"   # the Tezos X node never reports confirmations (plain string: macOS bash 3.2 chokes on empty arrays)
 # shellcheck disable=SC2086
-out=$(node "$HERE/originate.ts" --rpc "$RPC" --admin "$ADMIN" --verifier "$VERIFIER" --fee "${FEE_MUTEZ:-1000000}" --round-length "${ROUND_LENGTH:-86400}" $wait 2>&1) || { echo "$out" | grep -v "^\s*at " | tail -15; echo "origination failed" >&2; exit 1; }
-hash=$(echo "$out" | sed -n "s/.*Operation hash is '\([^']*\)'.*/\1/p")
-kt=$(echo "$out" | sed -n "s/.*New contract \(KT1[1-9A-HJ-NP-Za-km-z]*\) originated.*/\1/p")
-if [ -z "$kt" ]; then echo "$out" | tail -15; echo "origination failed" >&2; exit 1; fi
+# Printable characters only: node error text may carry terminal escape sequences from the RPC.
+printable() { LC_ALL=C tr -cd '[:print:]\n'; }
+out=$(node "$HERE/originate.ts" --rpc "$RPC" --admin "$ADMIN" --verifier "$VERIFIER" --fee "${FEE_MUTEZ:-1000000}" --round-length "${ROUND_LENGTH:-86400}" $wait 2>&1) || { echo "$out" | grep -v "^\s*at " | tail -15 | printable; echo "origination failed" >&2; exit 1; }
+# originate.ts computes both from the signed operation; still accept nothing but one well-formed value each.
+hash=$(echo "$out" | sed -n "s/^Operation hash is '\(o[1-9A-HJ-NP-Za-km-z]\{50\}\)'$/\1/p" | head -1)
+kt=$(echo "$out" | sed -n "s/^New contract \(KT1[1-9A-HJ-NP-Za-km-z]\{33\}\) originated$/\1/p" | head -1)
+if [ -z "$kt" ]; then echo "$out" | tail -15 | printable; echo "origination failed" >&2; exit 1; fi
 echo "injected $hash"
 node -e '
 const fs = require("fs"); const [file, name, kt] = process.argv.slice(1);
+if (!/^KT1[1-9A-HJ-NP-Za-km-z]{33}$/.test(kt)) { console.error("not a KT1 address"); process.exit(1); }
 const text = fs.readFileSync(file, "utf8");
 const re = new RegExp(`("name": "${name}"[\\s\\S]*?"contractAddress": ")[^"]*(")`);
 if (!re.test(text)) { console.error("could not find the entry to update"); process.exit(1); }

@@ -1,7 +1,8 @@
 // The seed the chain prescribes for a game, so a recording cannot be re-attested under another
 // seed or banked for a later round. It mirrors the contract's seed_for:
 //   NAT (first 4 bytes of BLAKE2B (PACK (Pair (Pair contract player) (Pair n tag))))
-// with tag 0 for a round (n = round number) and tag 1 for an Advent day (n = 0-based day).
+// with tag 0 for a round (n = round number) and tag 1 for an Advent door (n = its token id,
+// advent.first_token + day; the 0-based day on contracts originated before 2026-11-30).
 // Works in the browser and in Node (the michel-codec package is CommonJS to Node).
 
 import { blake2b } from "@noble/hashes/blake2.js";

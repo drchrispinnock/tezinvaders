@@ -3,6 +3,7 @@
 
 import networks from "../src/chain/networks.json" with { type: "json" };
 import { ClaimError, attest, verifierPublicKey, type AttestRequest, type KnownNetwork } from "./attest.ts";
+import { simFingerprint } from "../src/game/fingerprint.ts";
 
 /** The contracts the verifier attests for: every configured network with an address. */
 const KNOWN: readonly KnownNetwork[] = (networks.networks as KnownNetwork[]).filter((n) => n.contractAddress);
@@ -31,7 +32,8 @@ export async function handle(method: string, path: string, body: string, keys: V
   if (method === "GET" && (path === "/" || path === "/key")) {
     const verifiers: Record<string, string> = { default: await verifierPublicKey(keys.default) };
     for (const [chain, key] of Object.entries(keys.byChain)) verifiers[chain] = await verifierPublicKey(key);
-    return { status: 200, body: JSON.stringify({ verifier: verifiers.default, verifiers }) };
+    // sim: the fingerprint of the simulation this verifier replays with; the site compares it with its own.
+    return { status: 200, body: JSON.stringify({ verifier: verifiers.default, verifiers, sim: simFingerprint() }) };
   }
   if (method !== "POST" || path !== "/attest") return { status: 404, body: JSON.stringify({ error: "not found" }) };
   if (body.length > MAX_BODY_BYTES) return { status: 413, body: JSON.stringify({ error: "request too large" }) };

@@ -122,4 +122,22 @@ describe("eligibility before replay", () => {
     // an indexer outage does not lock honest players out
     expect((await attest(SK, req, Date.now(), { networks: nets, fetchFn: fake(503) })).score).toBe(g.score);
   });
+
+  it("checks a TzKT 'no ticket' against the node's scores big map", async () => {
+    const g = game(11);
+    const req: AttestRequest = { chainId: CHAIN, contract: KT, player: TZ, score: g.score, round: 1, seed: g.seed, log: g.log };
+    const withRpc = [{ ...nets[0]!, rpcUrl: "https://rpc.test" }];
+    // Storage as a flat comb: admin fee round pool ends length advent verifier leader scores(id 42) …
+    const storage = { prim: "Pair", args: [{ string: "tz1" }, { int: "1" }, { int: "1" }, { int: "0" }, { int: "0" }, { int: "1" }, { prim: "Pair", args: [{ int: "0" }, { int: "100" }] }, { string: "edpk" }, { prim: "None" }, { int: "42" }, { int: "43" }] };
+    const urls: string[] = [];
+    const node = (ticket: boolean) => (async (url: string) => {
+      urls.push(url);
+      if (url.startsWith("https://tzkt.test")) return { status: 204, ok: true, json: async () => null };
+      if (url.endsWith("/storage")) return { status: 200, ok: true, json: async () => storage };
+      return ticket ? { status: 200, ok: true, json: async () => ({ int: "0" }) } : { status: 404, ok: false, json: async () => null };
+    }) as unknown as typeof fetch;
+    expect((await attest(SK, req, Date.now(), { networks: withRpc, fetchFn: node(true) })).score).toBe(g.score);
+    expect(urls.some((u) => /\/big_maps\/42\/expr[1-9A-HJ-NP-Za-km-z]{50}$/.test(u))).toBe(true);
+    await expect(attest(SK, req, Date.now(), { networks: withRpc, fetchFn: node(false) })).rejects.toThrow("no ticket");
+  });
 });

@@ -23,10 +23,13 @@ expect_ok()   { out="$(tc "${@:2}")"; if [[ "$out" == *successfully* || "$out" =
 expect_fail() { out="$(tc "${@:3}")"; if [[ "$out" == *"$2"* ]]; then ok "$1 (rejected: $2)"; else bad "$1" "$out"; fi; }
 storage()     { tc get contract storage for "${1:-tezinvaders}" | tr -s ' \n' ' '; }
 balance()     { tc get balance for "$1" | awk '{print $1}'; }
-# Big map ids are the last seven numbers of the storage: scores, best, advent_days, ledger, operators, token_metadata, metadata.
-# The scores id follows the leader (None / Some …); the champions map in between may span several words.
+# Big map ids are the last eight numbers of the storage: scores, champions, best, advent_days, ledger, operators,
+# token_metadata, metadata. The scores id follows the leader (None / Some …).
 bigmap_id()   { if [ "$1" = 1 ]; then storage "${2:-tezinvaders}" | sed -E 's/\(Some \(Pair "[^"]*" [0-9]+\)\)/None/' | awk '{for(i=1;i<=NF;i++) if($i=="None"){print $(i+1); exit}}';
-                else storage "${2:-tezinvaders}" | awk -v n="$1" '{print $(NF-7+n)}'; fi; }
+                else storage "${2:-tezinvaders}" | awk -v n="$1" '{print $(NF-8+n)}'; fi; }
+# champions[$1] as `Pair "tz…" score`; empty when the round has no entry.
+champion()    { local h; h=$(tc hash data "$1" of type nat | awk '/^Script-expression-ID-Hash/{print $2}');
+                tc get element "$h" of big map "$(bigmap_id 2 "${2:-tezinvaders}")" | grep '^Pair' | tr -s ' \n' ' ' | sed 's/ $//'; }
 # This round's score of $1; empty when they hold no ticket.
 score_of()    { local h; h=$(tc hash data "\"$1\"" of type address | awk '/^Script-expression-ID-Hash/{print $2}');
                 tc get element "$h" of big map "$(bigmap_id 1 "${2:-tezinvaders}")" | grep -o '^[0-9][0-9]*'; }
@@ -36,16 +39,16 @@ kt()          { tc show known contract "${1:-tezinvaders}"; }
 round_of()    { storage "${1:-tezinvaders}" | awk '{print $4}'; }
 seed_for()    { node "$HERE/seed.ts" --contract "$(kt "${4:-tezinvaders}")" --player "$1" --value "$2" --tag "$3"; }
 round_seed()  { seed_for "$1" "$(round_of "${2:-tezinvaders}")" 0 "${2:-tezinvaders}"; }
-SEED=""; ROUND_OFFSET=0; DAY=0
+SEED=""; ROUND_OFFSET=0; DAY=0; ADV=100   # ADV: the calendar's first token id; a door's seed is seed_for(ADV + DAY, 1)
 proof()       { node "$HERE/../../verifier/sign.ts" --key "$VERIFIER_SECRET_KEY" --chain "$CHAIN" --contract "$(kt "${4:-tezinvaders}")" --player "$1" --score "$2" --expires "${3:-$FAR}" --round "$(( $(round_of "${4:-tezinvaders}") + ROUND_OFFSET ))" --seed "${5:-$SEED}"; }
 # submit_ok / submit_fail "desc" [ERR] <alias> <address> <score> [contract] [expires]: a properly attested submit_score.
 submit_ok()   { local s; s=${SEED:-$(round_seed "$3" "${5:-tezinvaders}")}; expect_ok "$1" transfer 0 from "$2" to "${5:-tezinvaders}" --entrypoint submit_score --arg "Pair (Pair $4 ${6:-$FAR}) (Pair $s \"$(proof "$3" "$4" "${6:-$FAR}" "${5:-tezinvaders}" "$s")\")" --burn-cap 1; }
-claim_ok()    { local s; s=${SEED:-$(seed_for "$3" "$DAY" 1 "${5:-tezinvaders}")}; expect_ok "$1" transfer 0 from "$2" to "${5:-tezinvaders}" --entrypoint claim_advent --arg "Pair (Pair $4 $FAR) (Pair $s \"$(proof "$3" "$4" "$FAR" "${5:-tezinvaders}" "$s")\")" --burn-cap 1; }
-claim_fail()  { local s; s=${SEED:-$(seed_for "$4" "$DAY" 1 "${6:-tezinvaders}")}; expect_fail "$1" "$2" transfer 0 from "$3" to "${6:-tezinvaders}" --entrypoint claim_advent --arg "Pair (Pair $5 $FAR) (Pair $s \"$(proof "$4" "$5" "$FAR" "${6:-tezinvaders}" "$s")\")" --burn-cap 1; }
+claim_ok()    { local s; s=${SEED:-$(seed_for "$3" $((ADV + DAY)) 1 "${5:-tezinvaders}")}; expect_ok "$1" transfer 0 from "$2" to "${5:-tezinvaders}" --entrypoint claim_advent --arg "Pair (Pair $4 $FAR) (Pair $s \"$(proof "$3" "$4" "$FAR" "${5:-tezinvaders}" "$s")\")" --burn-cap 1; }
+claim_fail()  { local s; s=${SEED:-$(seed_for "$4" $((ADV + DAY)) 1 "${6:-tezinvaders}")}; expect_fail "$1" "$2" transfer 0 from "$3" to "${6:-tezinvaders}" --entrypoint claim_advent --arg "Pair (Pair $5 $FAR) (Pair $s \"$(proof "$4" "$5" "$FAR" "${6:-tezinvaders}" "$s")\")" --burn-cap 1; }
 submit_fail() { local s; s=${SEED:-$(round_seed "$4" "${6:-tezinvaders}")}; expect_fail "$1" "$2" transfer 0 from "$3" to "${6:-tezinvaders}" --entrypoint submit_score --arg "Pair (Pair $5 ${7:-$FAR}) (Pair $s \"$(proof "$4" "$5" "${7:-$FAR}" "${6:-tezinvaders}" "$s")\")" --burn-cap 1; }
 # Balance of ($1 token $2) in the ledger; prints 0 when the key is absent.
 ledger()      { local h; h=$(tc hash data "Pair \"$1\" $2" of type 'pair address nat' | awk '/^Script-expression-ID-Hash/{print $2}');
-                tc get element "$h" of big map "$(bigmap_id 4 "${3:-tezinvaders}")" | grep -o '^[0-9][0-9]*' || echo 0; }
+                tc get element "$h" of big map "$(bigmap_id 5 "${3:-tezinvaders}")" | grep -o '^[0-9][0-9]*' || echo 0; }
 expect_bal()  { b=$(ledger "$2" "$3"); [ "$b" = "$4" ] && ok "$1 (balance $b)" || bad "$1" "expected $4, got '$b'"; }
 
 ADMIN=bootstrap1; P1=bootstrap2; P2=bootstrap3; P3=bootstrap4
@@ -150,13 +153,13 @@ expect_bal "P1 holds door 3 (token 102)" "$p1_addr" 102 1
 DAY=3; claim_ok "P1 claims with today's seed and gets door 4" $P1 "$p1_addr" 800
 expect_bal "P1 holds door 4 (token 103)" "$p1_addr" 103 1
 DAY=1; claim_fail "two days ago is not within the grace" BAD_SEED $P1 "$p1_addr" 800
-SEED=$(seed_for "$p1_addr" 2 1); submit_ok "yesterday's seed also counts for the leaderboard within the grace" $P1 "$p1_addr" 5200; SEED=""
+SEED=$(seed_for "$p1_addr" 102 1); submit_ok "yesterday's seed also counts for the leaderboard within the grace" $P1 "$p1_addr" 5200; SEED=""
 expect_ok   "calendar set so now is an hour into day 4" transfer 0 from $ADMIN to tezinvaders --entrypoint set_advent --arg "Pair $((1 - 3 * 86400 - 3600)) 100" --burn-cap 1
 DAY=2; claim_fail "an hour after midnight yesterday's seed is refused" BAD_SEED $P1 "$p1_addr" 800
-SEED=$(seed_for "$p1_addr" 2 1); submit_fail "and it no longer counts for the leaderboard" BAD_SEED $P1 "$p1_addr" 5300; SEED=""
+SEED=$(seed_for "$p1_addr" 102 1); submit_fail "and it no longer counts for the leaderboard" BAD_SEED $P1 "$p1_addr" 5300; SEED=""
 expect_ok   "calendar back to today being door 1" transfer 0 from $ADMIN to tezinvaders --entrypoint set_advent --arg "Pair 0 100" --burn-cap 1
-DAY=0; SEED=$(seed_for "$p2_addr" 0 1); submit_ok "a game played with today's door seed also counts for the leaderboard" $P2 "$p2_addr" 5100; SEED=""
-SEED=$(seed_for "$p2_addr" 0 1); submit_ok "and may be improved on in the same round" $P2 "$p2_addr" 5150; SEED=""
+DAY=0; SEED=$(seed_for "$p2_addr" 100 1); submit_ok "a game played with today's door seed also counts for the leaderboard" $P2 "$p2_addr" 5100; SEED=""
+SEED=$(seed_for "$p2_addr" 100 1); submit_ok "and may be improved on in the same round" $P2 "$p2_addr" 5150; SEED=""
 expect_ok   "P1 gives door 1 to P3" transfer 0 from $P1 to tezinvaders --entrypoint transfer --arg "$(tx "$p1_addr" "$p3_addr" 100 1)" --burn-cap 1
 expect_bal "P3 holds door 1" "$p3_addr" 100 1
 expect_bal "P1 no longer holds door 1" "$p1_addr" 100 0
@@ -172,8 +175,8 @@ after=$(balance $P1)
 awk -v a="$after" -v b="$before" 'BEGIN{exit !(a-b > 1.99 && a-b < 2.01)}' \
   && ok "P1 received the 2 tez pool ($before -> $after)" || bad "P1 payout" "before=$before after=$after"
 s=$(storage)
-echo "$s" | grep -q "Elt 1 (Pair \"$p1_addr\" 12000)" && ok "champions[1] = P1 / 12000" || bad "champions" "$s"
-echo "$s" | grep -q "Pair \"$admin_addr\" 1000000 2 0 \"[0-9T:Z-]*\" $WEEK (Pair \"[0-9T:Z-]*\" 100) \"$VPK\" None [0-9]* { Elt 1" && ok "round 2, pool 0, leaderboard cleared, new deadline" || bad "reset" "$s"
+[ "$(champion 1)" = "Pair \"$p1_addr\" 12000" ] && ok "champions[1] = P1 / 12000" || bad "champions" "$(champion 1)"
+echo "$s" | grep -q "Pair \"$admin_addr\" 1000000 2 0 \"[0-9T:Z-]*\" $WEEK (Pair \"[0-9T:Z-]*\" 100) \"$VPK\" None [0-9]* [0-9]* " && ok "round 2, pool 0, leaderboard cleared, new deadline" || bad "reset" "$s"
 
 echo "round 2: badges are once per player"
 expect_ok  "P2 buys a ticket again" transfer 1 from $P2 to tezinvaders --entrypoint play --burn-cap 1
@@ -209,7 +212,7 @@ info=$(node "$HERE/storage.ts" --token-info 0 --image-base https://example.org/b
 expect_fail "non-admin cannot change token metadata" NOT_ADMIN transfer 0 from $P1 to tezinvaders --entrypoint set_token_metadata --arg "Pair 0 $info" --burn-cap 1
 expect_ok   "admin repoints badge 0" transfer 0 from $ADMIN to tezinvaders --entrypoint set_token_metadata --arg "Pair 0 $info" --burn-cap 1
 h=$(tc hash data 0 of type nat | awk '/^Script-expression-ID-Hash/{print $2}')
-tm=$(tc get element "$h" of big map "$(bigmap_id 6)" | tr -d ' \n')
+tm=$(tc get element "$h" of big map "$(bigmap_id 7)" | tr -d ' \n')
 echo "$tm" | grep -q "$(printf 'https://example.org/badges/dollar.svg' | xxd -p | tr -d '\n')" && ok "token 0 metadata now names example.org" || bad "token metadata" "$tm"
 expect_ok   "P2 can still transfer badge 0" transfer 0 from $P2 to tezinvaders --entrypoint transfer --arg "$(tx "$p2_addr" "$p3_addr" 0 1)" --burn-cap 1
 
@@ -217,6 +220,7 @@ echo "a round whose deadline has passed"
 init=$(node "$HERE/storage.ts" --admin "$admin_addr" --fee 1000000 --verifier "$VPK" --round-length $WEEK --round-ends 0 --advent-start 0 --advent-token 100)
 expect_ok   "origination" originate contract closed transferring 0 from $ADMIN running "$CONTRACT" --init "$init" --burn-cap 20 --force
 submit_fail "no scores after the deadline" ROUND_OVER $P1 "$p1_addr" 10 closed
+claim_fail  "no doors after the deadline either" ROUND_OVER $P1 "$p1_addr" 600 closed
 expect_ok   "anyone can end it" transfer 0 from $P3 to closed --entrypoint end_round --burn-cap 1
 s=$(storage closed); echo "$s" | grep -q " 2 0 \"1970-01-08T00:00:01Z\" $WEEK " && ok "round 2 runs for a week from now" || bad "closed reset" "$s"
 expect_ok   "tickets sell again" transfer 1 from $P1 to closed --entrypoint play --burn-cap 1
@@ -232,8 +236,8 @@ after=$(balance $P2)
 awk -v a="$after" -v b="$before" 'BEGIN{exit !(a-b > 0.99 && a-b < 1.01)}' \
   && ok "P2 was paid the 1 tez pool by P1's ticket ($before -> $after)" || bad "lazy payout" "before=$before after=$after"
 s=$(storage stale)
-echo "$s" | grep -q "Elt 1 (Pair \"$p2_addr\" 700)" && ok "champions[1] = P2 / 700" || bad "stale champions" "$s"
-echo "$s" | grep -q " 2 1000000 \"1970-01-08T00:00:01Z\" $WEEK (Pair \"1970-01-01T00:00:00Z\" 100) \"$VPK\" (Some (Pair \"$p1_addr\" 0)) " && [ "$(score_of "$p1_addr" stale)" = 0 ] && ok "round 2 holds P1's ticket and fee, P1 leads at 0, deadline a week out" || bad "stale reset" "$s"
+[ "$(champion 1 stale)" = "Pair \"$p2_addr\" 700" ] && ok "champions[1] = P2 / 700" || bad "stale champions" "$(champion 1 stale)"
+echo "$s" | grep -q " 2 1000000 \"1970-01-08T00:00:01Z\" $WEEK (Pair \"1970-01-01T00:00:00Z\" 100) \"$VPK\" None " && [ "$(score_of "$p1_addr" stale)" = 0 ] && ok "round 2 holds P1's ticket and fee, nobody leads yet, deadline a week out" || bad "stale reset" "$s"
 submit_ok   "P1 scores in the new round" $P1 "$p1_addr" 10 stale
 expect_fail "a proof for another contract" BAD_PROOF transfer 0 from $P1 to stale --entrypoint submit_score --arg "Pair (Pair 20 $FAR) (Pair $rs1 \"$(proof "$p1_addr" 20 $FAR tezinvaders "$rs1")\")" --burn-cap 1
 expect_fail "the new round cannot be ended early by a player" ROUND_RUNNING transfer 0 from $P3 to stale --entrypoint end_round --burn-cap 1
@@ -242,12 +246,45 @@ echo "a December recording is good for one round only"
 expect_ok   "calendar: today is door 1" transfer 0 from $ADMIN to tezinvaders --entrypoint set_advent --arg "Pair 0 100" --burn-cap 1
 expect_ok   "admin ends the round" transfer 0 from $ADMIN to tezinvaders --entrypoint end_round --burn-cap 1
 expect_ok   "P3 buys a ticket" transfer 0.25 from $P3 to tezinvaders --entrypoint play --burn-cap 1
-DAY=0; SEED=$(seed_for "$p3_addr" 0 1); submit_ok "P3 scores with today's door seed" $P3 "$p3_addr" 700; SEED=""
-SEED=$(seed_for "$p3_addr" 0 1); submit_ok "and improves on it in the same round" $P3 "$p3_addr" 750; SEED=""
+DAY=0; SEED=$(seed_for "$p3_addr" 100 1); submit_ok "P3 scores with today's door seed" $P3 "$p3_addr" 700; SEED=""
+SEED=$(seed_for "$p3_addr" 100 1); submit_ok "and improves on it in the same round" $P3 "$p3_addr" 750; SEED=""
 expect_ok   "admin ends the round again" transfer 0 from $ADMIN to tezinvaders --entrypoint end_round --burn-cap 1
 expect_ok   "P3 buys a ticket in the next round" transfer 0.25 from $P3 to tezinvaders --entrypoint play --burn-cap 1
-SEED=$(seed_for "$p3_addr" 0 1); submit_fail "the same day-seed recording is refused in the next round" DAY_SEED_USED $P3 "$p3_addr" 760; SEED=""
+SEED=$(seed_for "$p3_addr" 100 1); submit_fail "the same day-seed recording is refused in the next round" DAY_SEED_USED $P3 "$p3_addr" 760; SEED=""
 submit_ok   "a round-seed game is fine" $P3 "$p3_addr" 100
+
+echo "set_advent: same tokens or a fresh range"
+expect_fail "a range overlapping the current one is refused" ADVENT_TOKENS transfer 0 from $ADMIN to tezinvaders --entrypoint set_advent --arg "Pair 0 110" --burn-cap 1
+expect_fail "badge ids are refused" ADVENT_TOKENS transfer 0 from $ADMIN to tezinvaders --entrypoint set_advent --arg "Pair 0 3" --burn-cap 1
+expect_ok   "next year's calendar: tokens 125-149" transfer 0 from $ADMIN to tezinvaders --entrypoint set_advent --arg "Pair 0 125" --burn-cap 1
+expect_fail "and it cannot go back" ADVENT_TOKENS transfer 0 from $ADMIN to tezinvaders --entrypoint set_advent --arg "Pair 0 100" --burn-cap 1
+ADV=125; DAY=0
+SEED=$(seed_for "$p3_addr" 125 1); submit_ok "door 1 of the new calendar has a fresh seed, not DAY_SEED_USED" $P3 "$p3_addr" 800; SEED=""
+claim_ok   "P3 opens door 1 of the new calendar" $P3 "$p3_addr" 800
+expect_bal "P3 holds token 125" "$p3_addr" 125 1
+ADV=100
+
+echo "a round nobody scores in: the pool carries over"
+init=$(node "$HERE/storage.ts" --admin "$admin_addr" --fee 1000000 --verifier "$VPK" --round-length $WEEK --round-ends $FAR --advent-start 0 --advent-token 100)
+expect_ok   "origination" originate contract quiet transferring 0 from $ADMIN running "$CONTRACT" --init "$init" --burn-cap 20 --force
+expect_ok   "P1 buys a ticket" transfer 1 from $P1 to quiet --entrypoint play --burn-cap 1
+expect_ok   "P2 buys a ticket" transfer 1 from $P2 to quiet --entrypoint play --burn-cap 1
+s=$(storage quiet); echo "$s" | grep -q " 1 2000000 \"[0-9T:Z-]*\" $WEEK (Pair \"[0-9T:Z-]*\" 100) \"$VPK\" None " && ok "a ticket does not make a leader" || bad "no leader" "$s"
+submit_ok   "P2 submits 0 (no lead)" $P2 "$p2_addr" 0 quiet
+before=$(balance $P1)
+expect_ok   "admin ends the round" transfer 0 from $ADMIN to quiet --entrypoint end_round --burn-cap 1
+after=$(balance $P1)
+[ "$before" = "$after" ] && ok "nobody was paid" || bad "no payout" "before=$before after=$after"
+s=$(storage quiet); echo "$s" | grep -q " 2 2000000 \"[0-9T:Z-]*\" $WEEK " && ok "round 2 starts with the 2 tez pool" || bad "rollover" "$s"
+[ -z "$(champion 1 quiet)" ] && ok "nothing archived for round 1" || bad "champions" "$(champion 1 quiet)"
+expect_ok   "P1 buys a ticket for round 2" transfer 1 from $P1 to quiet --entrypoint play --burn-cap 1
+submit_ok   "P1 scores 40" $P1 "$p1_addr" 40 quiet
+before=$(balance $P1)
+expect_ok   "admin ends round 2" transfer 0 from $ADMIN to quiet --entrypoint end_round --burn-cap 1
+after=$(balance $P1)
+awk -v a="$after" -v b="$before" 'BEGIN{exit !(a-b > 2.99 && a-b < 3.01)}' \
+  && ok "P1 received both rounds' pools, 3 tez ($before -> $after)" || bad "rollover payout" "before=$before after=$after"
+[ "$(champion 2 quiet)" = "Pair \"$p1_addr\" 40" ] && ok "champions[2] = P1 / 40" || bad "champions" "$(champion 2 quiet)"
 
 echo
 echo "$pass passed, $fail failed"

@@ -95,3 +95,7 @@ export const hasContract = (): boolean => /^KT1[1-9A-HJ-NP-Za-km-z]{33}$/.test(c
 export const shortAddress = (a: string): string => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 export const formatTez = (mutez: number): string => `${(mutez / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 6 })} ꜩ`;
+
+/** An implicit account (tz1–tz5, tz5 being ML-DSA). Every address read from a node or an indexer is checked against this before use. */
+export const TZ_ADDRESS = /^tz[1-5][1-9A-HJ-NP-Za-km-z]{33}$/;
+export const isImplicitAddress = (x: unknown): x is string => typeof x === "string" && TZ_ADDRESS.test(x);

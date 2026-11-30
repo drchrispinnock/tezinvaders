@@ -16,7 +16,9 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/Users/chris/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-    <key>SIGNER</key><string>tezinvaders-admin</string>
+    <!-- A funded non-admin key (octez-client gen keys tezinvaders-backstop), so a lying RPC cannot get
+         an early end_round through: the contract only lets the admin end a round before its deadline. -->
+    <key>SIGNER</key><string>tezinvaders-backstop</string>
   </dict>
   <key>StartInterval</key><integer>3600</integer>
   <key>RunAtLoad</key><true/>

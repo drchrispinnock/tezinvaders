@@ -26,7 +26,8 @@ npm run dev
 ```
 
 Rounds have a deadline on chain (one day by default, `ROUND_LENGTH` at deploy time or the
-admin's "Round length" box in the panel). The pool goes in full to the round's top scorer: the
+admin's "Round length" box in the panel). The pool goes in full to the round's top scorer (a
+score above 0; a round nobody scores in carries its pool over to the next one): the
 first ticket bought after the deadline settles the round itself, the admin can end a round at
 any time, and once the deadline has passed anyone can press "End round & pay out" (see "Round
 payouts" below for the hourly backstop).

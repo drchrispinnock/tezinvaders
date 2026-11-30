@@ -1,7 +1,7 @@
 import "./polyfills";
 import { DEFAULT_NETWORK, NETWORKS, config, hasContract, networkFromPath, pathFor } from "./chain/config";
-import { buyTicket, claimAdvent, endRound, readPlayer, readStorage, setRoundLength, submitScore, type GameStorage, type ScoreEntry } from "./chain/contract";
-import { mergeLeader, readAllTime, readLeaderboard, readTokenIds, resolveAliases } from "./chain/tzkt";
+import { buyTicket, claimAdvent, doorSeedNumber, endRound, readPlayer, readStorage, setRoundLength, submitScore, type GameStorage } from "./chain/contract";
+import { mergeLeader, readAllTime, readChampions, readLeaderboard, readTokenIds, resolveAliases } from "./chain/tzkt";
 import { VerifierError, requestAttestation } from "./chain/verifier";
 import { encodeLog } from "./game/sim";
 import { adventDay } from "./chain/advent";
@@ -62,14 +62,19 @@ function setStatus(status: string, error = false): void {
 
 /**
  * The seed the chain prescribes for the connected ticket holder's next game: today's Advent seed inside
- * the calendar (one December game counts for the leaderboard and the door), else this round's.
- * Free play (no wallet, no ticket) keeps random seeds; those games cannot be submitted anyway.
+ * the calendar (one December game counts for the leaderboard and the door), else this round's. A door
+ * seed counts for the leaderboard in one round only, so once it has (doorRound is an earlier round) the
+ * round seed takes over until midnight. Free play (no wallet, no ticket) keeps random seeds; those games
+ * cannot be submitted anyway.
  */
 function prescribedSeed(): number | null {
-  const me = state.address, st = state.storage;
-  if (!me || !st || !hasContract() || state.badges?.ticket === null || state.badges?.ticket === undefined) return null;
+  const me = state.address, st = state.storage, player = state.badges;
+  if (!me || !st || !hasContract() || player?.ticket === null || player?.ticket === undefined) return null;
   const day = adventDay(Date.now(), st.adventStart);
-  return day !== null ? seedFor(config.contractAddress, me, day, SEED_TAG_DAY) : seedFor(config.contractAddress, me, st.round, SEED_TAG_ROUND);
+  const doorSpent = player.doorRound !== null && player.doorRound !== st.round;
+  return day !== null && !doorSpent
+    ? seedFor(config.contractAddress, me, doorSeedNumber(st, day), SEED_TAG_DAY)
+    : seedFor(config.contractAddress, me, st.round, SEED_TAG_ROUND);
 }
 
 /** Thrown by an action to end with a custom (non-error) status line. */
@@ -105,26 +110,40 @@ function describe(err: unknown): string {
   return "unexpected error (see the console)";
 }
 
+/**
+ * The chain first (storage, then the player's ticket and seed), then the indexer: TzKT feeds only the
+ * tables and the Advent doors, each request has a timeout, and a slow or failing one never holds up
+ * the ticket, the prescribed seed or the Submit button.
+ */
 async function loadStorage(): Promise<GameStorage | null> {
   if (!hasContract()) return null;
   try {
-    state.storage = await readStorage(wallet.tezos);
-    state.scores = await leaderboard(state.storage.leader);
-    state.allTime = await readAllTime().catch(() => state.allTime);
+    const storage = await readStorage(wallet.tezos);
+    const previous = state.storage;
+    // Legacy contracts carry the hall of fame in storage; newer ones keep it in a big map read from TzKT.
+    if (!storage.legacy && previous && !previous.legacy) storage.champions = previous.champions;
+    state.storage = storage;
     state.badges = state.address ? await readPlayer(wallet.tezos, state.address) : null;
-    if (state.address) state.tokens = await readTokenIds(state.address).catch(() => state.tokens);
     if (state.error) state.error = false;
   } catch (err) {
     setStatus(`Could not read contract: ${describe(err)}`, true);
+    return state.storage;
   }
+  refreshPanel();
+  const st = state.storage, address = state.address;
+  const [scores, allTime, champions, tokens] = await Promise.allSettled([
+    readLeaderboard(),
+    readAllTime(),
+    st.legacy ? Promise.resolve(st.champions) : readChampions(),
+    address ? readTokenIds(address) : Promise.resolve(new Set<number>()),
+  ]);
+  state.scores = mergeLeader(scores.status === "fulfilled" ? scores.value : state.scores, st.leader);
+  if (allTime.status === "fulfilled") state.allTime = allTime.value;
+  if (champions.status === "fulfilled") st.champions = champions.value;
+  if (tokens.status === "fulfilled" && address === state.address) state.tokens = tokens.value;
   refreshPanel();
   void nameAddresses();
   return state.storage;
-}
-
-/** This round's table from the indexer, with the on-chain leader merged in case the indexer lags. */
-async function leaderboard(leader: ScoreEntry | null): Promise<ScoreEntry[]> {
-  return mergeLeader(await readLeaderboard().catch(() => state.scores), leader);
 }
 
 /** Look up TzKT aliases for everyone on the boards (and the player), re-rendering if any are new. */
@@ -175,8 +194,8 @@ const panel = new Panel(panelRoot, {
     return hash;
   }),
   endRound: () => run("Ending round", async () => { const hash = await endRound(wallet.tezos); await loadStorage(); return hash; }),
-  setRoundLength: (hours) => run(`Scheduling ${hours}h rounds`, async () => {
-    const hash = await setRoundLength(wallet.tezos, Math.round(hours * 3600));
+  setRoundLength: (seconds) => run(`Scheduling ${Math.round(seconds / 36) / 100}h rounds`, async () => {
+    const hash = await setRoundLength(wallet.tezos, seconds);
     await loadStorage();
     return hash;
   }),

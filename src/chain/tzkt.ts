@@ -2,11 +2,14 @@
 // in batches from the active network's TzKT API and cached for the page's lifetime. A lookup
 // failure just leaves the addresses unnamed; the panel falls back to the short address.
 
-import { config, hasContract } from "./config";
+import { TZ_ADDRESS, config, hasContract } from "./config";
+import type { Champion } from "./contract";
 
 interface TzktAccount { address: string; alias: string | null }
 
-const TZ_ADDRESS = /^tz[1-5][1-9A-HJ-NP-Za-km-z]{33}$/;
+/** No indexer request may hold up the page: each gives up after this long. */
+export const TZKT_TIMEOUT_MS = 8_000;
+const get = (fetchFn: typeof fetch, url: string): Promise<Response> => fetchFn(url, { signal: AbortSignal.timeout(TZKT_TIMEOUT_MS) });
 
 /** address → alias, for every address asked about so far (null when TzKT has no alias). */
 const cache = new Map<string, string | null>();
@@ -15,13 +18,13 @@ export const aliasOf = (address: string): string | undefined => cache.get(addres
 
 /** Fetch aliases for any of `addresses` not already cached; resolves to true when something new was learned. */
 export async function resolveAliases(addresses: Iterable<string>, fetchFn: typeof fetch = fetch): Promise<boolean> {
-  const wanted = [...new Set(addresses)].filter((a) => !cache.has(a));
+  const wanted = [...new Set(addresses)].filter((a) => TZ_ADDRESS.test(a) && !cache.has(a));
   if (wanted.length === 0 || !config.tzktApi) return false;
   let learned = false;
   for (let i = 0; i < wanted.length; i += 100) {
     const chunk = wanted.slice(i, i + 100);
     try {
-      const res = await fetchFn(`${config.tzktApi}/v1/accounts?address.in=${chunk.join(",")}&select=address,alias&limit=${chunk.length}`);
+      const res = await get(fetchFn, `${config.tzktApi}/v1/accounts?address.in=${encodeURIComponent(chunk.join(","))}&select=address,alias&limit=${chunk.length}`);
       if (!res.ok) continue;
       const accounts = (await res.json()) as TzktAccount[];
       for (const a of accounts) {
@@ -53,7 +56,7 @@ export async function readAllTime(limit = 10, fetchFn: typeof fetch = fetch): Pr
 
 async function readScoreMap(name: "scores" | "best", limit: number, fetchFn: typeof fetch): Promise<ScoreRow[]> {
   if (!config.tzktApi || !hasContract()) return [];
-  const res = await fetchFn(`${config.tzktApi}/v1/contracts/${config.contractAddress}/bigmaps/${name}/keys?active=true&limit=10000&select=key,value`);
+  const res = await get(fetchFn, `${config.tzktApi}/v1/contracts/${config.contractAddress}/bigmaps/${name}/keys?active=true&limit=10000&select=key,value`);
   if (!res.ok) throw new Error(`TzKT ${res.status}`);
   // Indexer JSON is untrusted: only well-formed addresses and numeric scores reach the page.
   const rows = (await res.json()) as { key: unknown; value: unknown }[];
@@ -63,10 +66,25 @@ async function readScoreMap(name: "scores" | "best", limit: number, fetchFn: typ
     .sort((a, b) => b.score - a.score || a.address.localeCompare(b.address)).slice(0, limit);
 }
 
+/** The hall of fame (the `champions` big map, round -> winner), most recent rounds first. Keys are added in round order. */
+export async function readChampions(limit = 10, fetchFn: typeof fetch = fetch): Promise<Champion[]> {
+  if (!config.tzktApi || !hasContract()) return [];
+  const res = await get(fetchFn, `${config.tzktApi}/v1/contracts/${config.contractAddress}/bigmaps/champions/keys?active=true&sort.desc=id&limit=${limit}&select=key,value`);
+  if (!res.ok) throw new Error(`TzKT ${res.status}`);
+  const rows = (await res.json()) as { key: unknown; value: unknown }[];
+  const champions: Champion[] = [];
+  for (const r of rows) {
+    const v = r.value as { player?: unknown; score?: unknown } | null;
+    if (typeof r.key !== "string" || !/^\d+$/.test(r.key) || !v || typeof v.player !== "string" || !TZ_ADDRESS.test(v.player) || typeof v.score !== "string" || !/^\d+$/.test(v.score)) continue;
+    champions.push({ round: Number(r.key), player: v.player, score: Number(v.score) });
+  }
+  return champions.sort((a, b) => b.round - a.round);
+}
+
 /** Token ids of this contract that `address` holds (badges and Advent doors), from the indexer. */
 export async function readTokenIds(address: string, fetchFn: typeof fetch = fetch): Promise<Set<number>> {
-  if (!config.tzktApi || !hasContract()) return new Set();
-  const res = await fetchFn(`${config.tzktApi}/v1/tokens/balances?account=${address}&token.contract=${config.contractAddress}&balance.gt=0&select=token.tokenId&limit=1000`);
+  if (!config.tzktApi || !hasContract() || !TZ_ADDRESS.test(address)) return new Set();
+  const res = await get(fetchFn, `${config.tzktApi}/v1/tokens/balances?account=${address}&token.contract=${config.contractAddress}&balance.gt=0&select=token.tokenId&limit=1000`);
   if (!res.ok) throw new Error(`TzKT ${res.status}`);
   const ids = (await res.json()) as unknown[];
   return new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n >= 0));
@@ -75,9 +93,12 @@ export async function readTokenIds(address: string, fetchFn: typeof fetch = fetc
 /**
  * The indexer's rows with the on-chain leader merged in: the indexer lags a few seconds after a
  * submission, so the leader's row is replaced (never duplicated) when the chain knows a higher score.
+ * The leader holds the round's highest score by construction (none above 0 when there is no leader),
+ * so an indexer row above it is stale or false and is dropped: the board's #1 is always the payee.
  */
 export function mergeLeader(rows: readonly ScoreRow[], leader: ScoreRow | null, limit = 10): ScoreRow[] {
-  const byAddress = new Map(rows.map((r) => [r.address, { ...r }]));
+  const top = leader?.score ?? 0;
+  const byAddress = new Map(rows.filter((r) => r.score <= top).map((r) => [r.address, { ...r }]));
   if (leader) {
     const row = byAddress.get(leader.address);
     if (!row || row.score < leader.score) byAddress.set(leader.address, { ...leader });

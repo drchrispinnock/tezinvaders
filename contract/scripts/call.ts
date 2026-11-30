@@ -10,8 +10,10 @@ import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import octez from "@tezos-x/octez.js";
 import signer from "@tezos-x/octez.js-signer";
+import utils from "@tezos-x/octez.js-utils";
 const { TezosToolkit, UnitValue } = octez;
 const { InMemorySigner } = signer;
+const { encodeOpHash } = utils;
 
 const { values } = parseArgs({ options: {
   rpc: { type: "string" }, contract: { type: "string" }, entrypoint: { type: "string" }, arg: { type: "string", default: "Unit" },
@@ -32,5 +34,6 @@ if (!method) { console.error(`no entrypoint ${values.entrypoint}`); process.exit
 const op = values.arg === "Unit"
   ? await method(UnitValue).send()
   : await tezos.contract.transfer({ to: values.contract, amount: 0, parameter: { entrypoint: values.entrypoint, value: new (await import("@tezos-x/octez.js-michel-codec")).default.Parser().parseMichelineExpression(`(${values.arg})`) as never } });
-console.log(`Operation hash is '${op.hash}'`);
+// The hash of what was signed, computed here: the node's answer is not echoed to the terminal or the log.
+console.log(`Operation hash is '${encodeOpHash(op.raw.opbytes)}'`);
 if (values.wait) await op.confirmation(1);

@@ -207,35 +207,40 @@ Hand-written Michelson (no LIGO/SmartPy toolchain assumed). Storage is a right c
 with `GET n`/`UPDATE n`: 1 admin, 3 entry_fee, 5 round, 7 pool, 9 round_ends (timestamp),
 11 round_length (int seconds), 13 advent (`pair timestamp nat`: calendar start and first door
 token id), 15 verifier (`key`, signs score attestations), 17 leader (`option (pair address
-nat)`, this round's top scorer), 19 scores (`big_map address nat`, this round's best per ticket
-holder), 21 champions (`map nat (pair address nat)`, round → winner), 23 best (`big_map address
-nat`, all-time best per player), 25 advent_days (`big_map (pair player day) (pair round door)`: for
-each December day a player used, the round its seed first scored in and whether its door is
-claimed), 27 ledger / 29 operators / 31 token_metadata (FA2), 32 metadata (TZIP-16). Scores are a big map so a round can have any
+nat)`, this round's top scorer; None until someone scores above 0), 19 scores (`big_map address nat`, this round's best per ticket
+holder), 21 champions (`big_map nat (pair address nat)`, round → winner; a big map so gas does not
+grow with the history), 23 best (`big_map address nat`, all-time best per player), 25 advent_days
+(`big_map (pair player token) (pair round door)`: for each Advent door (token id) a player used, the
+round its seed first scored in and whether the door is claimed), 27 ledger / 29 operators / 31 token_metadata (FA2), 32 metadata (TZIP-16). Scores are a big map so a round can have any
 number of players; the frontend reads the table from TzKT (`readLeaderboard()`) and the
-contract never iterates it: the leader is tracked on every submit. `champions` is a plain map
-(one entry per round) read from storage.
+contract never iterates it: the leader is tracked on every submit. `champions` comes from TzKT too
+(`readChampions()`, newest key first). Contracts originated before 2026-11-30 ("legacy",
+`GameStorage.legacy`, told apart by champions being a plain map) still run on Shadownet & co.: there
+the first ticket leads at 0, the pool never rolls over, and Advent seeds and records are keyed by the
+day; `doorSeedNumber()` and `decodeChampions()` handle them until they are re-originated.
 
 Entrypoints: `play` (pay exactly `entry_fee`; every other entrypoint refuses attached tez with
 `NO_TEZ_ACCEPTED`, so nothing can become unaccounted surplus; implicit accounts only, `SENDER = SOURCE`, since a
 contract that refuses tez as the leader would make every settlement revert and trap the pool;
-inserts the sender with score 0, who leads the round if nobody does yet; once `round_ends` has passed
+inserts the sender with score 0, which is not a lead; once `round_ends` has passed
 it first runs the settlement below, so the ticket opens the next round), `submit_score`
 (`((score, expires), (seed, proof))`; ticket holders only, before `round_ends`; `proof` must be
 the verifier's signature over `PACK (pair (pair chain_id self_address) (pair (pair sender score)
 (pair expires (pair round seed))))` with the contract's own round number, `NOW <= expires`, and
 `seed` equal to the chain-prescribed one (else `BAD_SEED`): `seed_for(round, 0)`, or inside the
-Advent window today's `seed_for(day, 1)`, or yesterday's within the first 1800 s of a day (a game
+Advent window today's door seed `seed_for(advent.first_token + day, 1)`, or yesterday's within the first 1800 s of a day (a game
 that spanned midnight); `seed_for(n, tag) = NAT (first 4 bytes of BLAKE2B (PACK (Pair (Pair self
 sender) (Pair n tag))))` is a second `LAMBDA` kept under `settle` on the stack and mirrored by
 `src/chain/seed.ts`; so every game in a round shares one RNG, a recording is worthless in any
-other round, and it cannot be re-attested under a seed of the player's choosing. A day seed
-counts for the leaderboard in one round only: `advent_days` records the round, and the same day
-seed in a later round fails `DAY_SEED_USED`; keeps the max; takes the lead when strictly higher than the
+other round, and it cannot be re-attested under a seed of the player's choosing. A door seed
+counts for the leaderboard in one round only: `advent_days` records the round, and the same door
+seed in a later round fails `DAY_SEED_USED` (the page reads that record in `readPlayer` and
+prescribes the round seed instead until midnight); keeps the max; takes the lead when strictly higher than the
 leader's score, so ties keep the earlier leader; when the player's all-time `best` rises it
 mints every badge whose threshold lies in (old best, new score]), `end_round` (admin at any
-time, anyone once `NOW >= round_ends`; runs the settlement: pays the full pool to the leader,
-archives them to `champions`, resets leader and scores (a fresh `EMPTY_BIG_MAP`), increments
+time, anyone once `NOW >= round_ends`; runs the settlement: pays the full pool to the leader and
+archives them to `champions`, or with no leader (nobody scored above 0) keeps the pool for the next
+round and archives nothing; resets leader and scores (a fresh `EMPTY_BIG_MAP`), increments
 `round`, sets `round_ends = NOW + round_length`; works on an empty round). The settlement is
 one `LAMBDA` pushed at the top of `code` and kept at the bottom of the stack (its storage type
 is spelt out, so it must follow any storage change); `play` and `end_round` `EXEC` it.
@@ -248,7 +253,7 @@ semi-fungible: token ids 0–4 (dollar 1000, euro 3000, pound 5000, yen 8000, mo
 12000), minted at most once per player per id, freely transferable. Failures use string
 `FAILWITH`s (`BAD_FEE`, `NO_TICKET`, `NOT_ADMIN`, `NO_TEZ_ACCEPTED`, `ROUND_OVER`,
 `ROUND_RUNNING`, `BAD_LENGTH`, `BAD_PROOF`, `PROOF_EXPIRED`, `BAD_SEED`, `DAY_SEED_USED`,
-`IMPLICIT_ONLY`,
+`IMPLICIT_ONLY`, `ADVENT_TOKENS`,
 `ADVENT_*`, `UNPAYABLE_*`, `FA2_*`);
 `main.ts` extracts these from octez.js errors.
 
@@ -261,8 +266,8 @@ itself is fine.
 If the storage shape changes, update all of: the contract (including the settlement lambda's
 spelt-out storage type), the literal printed by `contract/scripts/storage.ts` (the only place
 the `--init` comes from), `RawStorage`/`readStorage` in `src/chain/contract.ts`, and
-`test-mockup.sh`, which reads big maps by position (the scores id follows the leader; the
-other five are the last five numbers of the storage print). The mockup test helpers compare
+`test-mockup.sh`, which reads big maps by position (the scores id follows the leader; all eight
+are the last eight numbers of the storage print, `bigmap_id n`). The mockup test helpers compare
 outputs with bash pattern matches rather than `grep -q`: with `pipefail`, grep closing early on
 the large origination output made `echo` fail.
 
@@ -270,15 +275,18 @@ the large origination output made `echo` fail.
 
 From 1 to 25 December a ticket holder whose attested score that day is over 500 claims the
 day's FA2 token (ids `advent.first_token + day`, 100–124 for 2026), once per player per door.
-`claim_advent` takes the same `((score, expires), (seed, proof))` as `submit_score`, with `seed`
-required to be `seed_for(day, 1)` for today's door, or, within the first 1800 s of a day,
-`seed_for(day - 1, 1)` which opens yesterday's door (a game that spanned midnight; one game, one
-door). The claimed flag lives in `advent_days`, not the ledger balance, so giving a door away does
+`claim_advent` takes the same `((score, expires), (seed, proof))` as `submit_score`, before
+`round_ends` (`ROUND_OVER`), with `seed` required to be `seed_for(token, 1)` for today's door
+(`token = advent.first_token + day`), or, within the first 1800 s of a day, yesterday's door seed,
+which opens yesterday's door (a game that spanned midnight; one game, one door). Keying seeds and
+records by token id means a new calendar gets fresh seeds and records. The claimed flag lives in `advent_days`, not the ledger balance, so giving a door away does
 not let it be claimed again; `submit_score` accepts the same day seeds, so one December game counts for both the
 leaderboard and the door and never touches
 the pool or the leaderboard; the day comes from `NOW` against `advent.start` (storage field 13,
 set at origination from `src/chain/advent.ts`, movable with the admin's `set_advent (start,
-first_token)` for another year). The 25 token metadata entries are part of the initial storage
+first_token)` for another year: `first_token` must stay the same (moving the dates) or start at or
+above the old one + 25, else `ADVENT_TOKENS`; a new range needs its 25 `set_token_metadata` entries
+before the doors can be transferred). The 25 token metadata entries are part of the initial storage
 (`storage.ts`), pointing at `public/badges/advent/NN.svg`; `contract/scripts/advent-image.ts`
 draws the 25 doors (1-5 the invaders, 6-15 world currencies as pixel glyphs, 16-20 the stand-in
 characters' TzKT avatars from `contract/assets/characters/`, 21-23 the Signet
@@ -287,7 +295,7 @@ bitmaps) and `public/badges/advent/index.html` is a contact
 sheet. Overwrite a door's SVG to replace its art. The panel shows the calendar from 1 to 31 December (`Panel.advent`: doors owned,
 today, missed, locked; the player's token ids come from TzKT via `readTokenIds`), and
 `?preview=advent` on the URL shows it as if it were 1 December. Errors: `ADVENT_SCORE`,
-`ADVENT_CLOSED`, `ADVENT_CLAIMED`.
+`ADVENT_CLOSED`, `ADVENT_CLAIMED`, `ADVENT_TOKENS`.
 
 ### Score verification: `verifier/`
 
@@ -298,7 +306,8 @@ restarted in `startGame`) and the input on each tick, which it records in `Sim.l
 `main.ts` keeps the finished game as `pendingGame` beside `pendingScore`; on "Submit score"
 it POSTs `{chainId, contract, player, score, seed, log}` to `VITE_VERIFIER_URL/attest`
 (`src/chain/verifier.ts`), and the verifier (`verifier/attest.ts`) first checks the claim names a
-configured contract and a player who holds a ticket there (`checkEligibility`, via TzKT, so
+configured contract and a player who holds a ticket there (`checkEligibility`: TzKT first, a "no"
+or no answer confirmed against the node's scores big map, 3 s timeouts, so
 anonymous callers cannot spend its compute; the Lambda also has reserved concurrency of 10 and
 its invoke permission is limited to calls through the function URL), then replays the log as
 exactly one game (`replay()` stops at game over and the verifier requires the log to end there,
@@ -324,7 +333,10 @@ code so the packing is checked against the chain. Node runs the verifier directl
 octez.js packages are CommonJS to it, hence the default-import-and-destructure style there.
 The verifier's secrets live only in its environment (and the admin's ignored `.env`): the
 shared edsk, plus `VERIFIER_SECRET_KEY_<chainId>` for chains with their own key (Quantumnet's
-ML-DSA-44 one). `GET /key` lists them all.
+ML-DSA-44 one). `GET /key` lists them all, plus `sim`, the fingerprint of the simulation it
+replays with (`src/game/fingerprint.ts`: fixed scripted games hashed as they run); when a replay
+scores differently the site compares it with its own and says the verifier is out of date.
+`MAX_TICKS` allows games up to 10 hours.
 
 ## Live deployment (as of 2026-11-10)
 
@@ -358,7 +370,8 @@ ML-DSA-44 one). `GET /key` lists them all.
   speak to Quantumnet's protocol; `round-ends.ts` reads the deadline from the RPC storage JSON,
   which may arrive as a nested or a flat comb. A round
   nobody follows waits for `end_round`; the panel shows everyone the button and
-  `deploy/end-rounds.sh` (hourly launchd job on the admin's Mac, plist in `deploy/`; the user
+  `deploy/end-rounds.sh` (hourly launchd job on the admin's Mac, plist in `deploy/`, signing with
+  the non-admin key `tezinvaders-backstop` so a lying RPC cannot get an early payout through; the user
   installs it, check `~/Library/LaunchAgents` to see whether they have) calls it for every
   contract in `networks.json`.
 - Badge pictures are hosted with the site at tezinvaders.xyz, not on chain; if the site moves
