@@ -7,7 +7,7 @@ import { ContractMismatch } from "./chain/pin";
 import { CHUNK_TICKS, encodeLog } from "./game/sim";
 import { adventDay } from "./chain/advent";
 import { BADGES } from "./chain/badges";
-import { Wallet } from "./chain/wallet";
+import { Wallet, WrongNetwork } from "./chain/wallet";
 import { Game } from "./game/Game";
 import { Panel, type PanelState } from "./ui/panel";
 
@@ -167,6 +167,7 @@ function describe(err: unknown): string {
   console.error(err);
   if (/pairing cancelled|aborted|rejected|cancel/i.test(msg)) return "cancelled in the wallet";
   if (err instanceof VerifierError) return err.message;
+  if (err instanceof WrongNetwork) return `your wallet is on another network; switch it to ${err.expected} and connect again`;
   if (err instanceof ContractMismatch) return "the node serves a different contract script than this site was built for";
   if (/Failed to fetch|NetworkError|timeout/i.test(msg)) return "network error";
   return "unexpected error (see the console)";

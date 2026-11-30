@@ -12,6 +12,18 @@ function connectNetwork(): { type: NetworkType; name: string; rpcUrl: string } {
   return { type: type as NetworkType, name: config.label, rpcUrl: config.rpcUrl };
 }
 
+/** The wallet granted a session for another network than the page's; the session has been dropped. */
+export class WrongNetwork extends Error {
+  constructor(readonly expected: string) { super(`connect your wallet on ${expected}`); }
+}
+
+/** Whether a session's network is the one this page is bound to (custom networks: by RPC URL). */
+function isForeign(network: { type: string; rpcUrl?: string }): boolean {
+  const expected = connectNetwork();
+  return network.type !== expected.type ||
+    (expected.type === NetworkType.CUSTOM && (network.rpcUrl ?? "").replace(/\/$/, "") !== expected.rpcUrl.replace(/\/$/, ""));
+}
+
 /**
  * Octez Connect wallet session (the protocol formerly called Beacon). The toolkit is usable
  * for reads before any wallet is connected. The client is bound to one network for the
@@ -55,10 +67,7 @@ export class Wallet {
   /** Re-attach to a session the client persisted in local storage, unless it belongs to another network (then drop it). */
   async restore(): Promise<string | null> {
     const account = await this.provider.client.getActiveAccount();
-    const expected = connectNetwork();
-    const foreign = account && (account.network.type !== expected.type ||
-      (expected.type === NetworkType.CUSTOM && (account.network.rpcUrl ?? "").replace(/\/$/, "") !== expected.rpcUrl.replace(/\/$/, "")));
-    if (account && foreign) {
+    if (account && isForeign(account.network)) {
       void this.provider.client.clearActiveAccount().catch(() => undefined);
       this.address = null;
       return null;
@@ -67,7 +76,11 @@ export class Wallet {
     return this.address;
   }
 
-  /** Open the pairing dialog and wait for the wallet to grant permissions. Rejects if the dialog is closed. */
+  /**
+   * Open the pairing dialog and wait for the wallet to grant permissions. Rejects if the dialog is closed, and with
+   * WrongNetwork (after dropping the session) if the wallet answered for another network: everything it signed
+   * would go to a chain where this page's contract does not exist.
+   */
   async connect(): Promise<string> {
     const aborted = new Promise<never>((_, reject) => {
       this.onPairingAborted = () => reject(new Error("pairing cancelled"));
@@ -76,6 +89,12 @@ export class Wallet {
       await Promise.race([this.provider.requestPermissions(), aborted]);
     } finally {
       this.onPairingAborted = null;
+    }
+    const account = await this.provider.client.getActiveAccount();
+    if (account && isForeign(account.network)) {
+      await this.provider.clearActiveAccount().catch(() => undefined);
+      this.address = null;
+      throw new WrongNetwork(config.label);
     }
     this.address = await this.provider.getPKH();
     return this.address;
