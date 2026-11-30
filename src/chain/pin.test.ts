@@ -28,9 +28,9 @@ function entrypoints(): Record<string, M> {
 
 describe("contract pin", () => {
   it("matches contract/tezinvaders.tz (update SCRIPT_HASH and ENTRYPOINTS_HASH after a contract change)", () => {
-    expect(scriptHash(code)).toBe(SCRIPT_HASH);
+    expect(scriptHash(code), `SCRIPT_HASH is now ${scriptHash(code)}`).toBe(SCRIPT_HASH);
     expect(Object.keys(entrypoints())).toHaveLength(12);
-    expect(entrypointsHash(entrypoints())).toBe(ENTRYPOINTS_HASH);
+    expect(entrypointsHash(entrypoints()), `ENTRYPOINTS_HASH is now ${entrypointsHash(entrypoints())}`).toBe(ENTRYPOINTS_HASH);
   });
 
   it("refuses a swapped entrypoint type", () => {

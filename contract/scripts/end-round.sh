@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Call end_round if the current round's deadline has passed. Safe to run from cron or launchd;
+# Call end_round once the current round's deadline and the grace after it have passed. Safe to run from cron or launchd;
 # it does nothing while a round is still running. The contract also settles itself on the
 # first ticket bought after the deadline, so this is only the backstop for quiet rounds.
 # Calls through octez.js (contract/scripts/call.ts) rather than octez-client, so it also works on
@@ -21,9 +21,11 @@ round_ends=$(curl -sS -m 20 "$ENDPOINT/chains/main/blocks/head/context/contracts
 if ! [[ "$round_ends" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then echo "unexpected round_ends from the RPC" >&2; exit 1; fi
 now=$(date -u +%s)
 ends=$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$round_ends" +%s 2>/dev/null || date -u -d "$round_ends" +%s)
-if [ "$now" -lt "$ends" ]; then
-  echo "Round still running until $round_ends; nothing to do."
+# The contract takes scores for GRACE (600 s) after the deadline and only the admin may end the round meanwhile.
+GRACE=600
+if [ "$now" -lt "$((ends + GRACE))" ]; then
+  echo "Round still running until $round_ends (plus ${GRACE}s for late scores); nothing to do."
   exit 0
 fi
-echo "Deadline $round_ends has passed; ending the round."
+echo "Deadline $round_ends and its grace have passed; ending the round."
 node "$(dirname "$0")/call.ts" --rpc "$ENDPOINT" --contract "$CONTRACT" --entrypoint end_round --admin "$SIGNER"

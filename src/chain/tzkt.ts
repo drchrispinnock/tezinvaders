@@ -108,3 +108,22 @@ export function mergeLeader(rows: readonly ScoreRow[], leader: ScoreRow | null, 
 
 /** For tests. */
 export const clearAliasCache = (): void => cache.clear();
+
+const OP_HASH = /^o[1-9A-HJ-NP-Za-km-z]{50}$/;
+
+/**
+ * What TzKT says about an operation the page's RPC reported as included: applied, failed (any part failed,
+ * backtracked or skipped), or unknown (not indexed yet, or TzKT unreachable). A second opinion, since the
+ * confirmation comes from the same node the page reads everything else from.
+ */
+export async function operationStatus(hash: string, fetchFn: typeof fetch = fetch): Promise<"applied" | "failed" | "unknown"> {
+  if (!config.tzktApi || !OP_HASH.test(hash)) return "unknown";
+  try {
+    const res = await get(fetchFn, `${config.tzktApi}/v1/operations/${hash}`);
+    if (!res.ok) return "unknown";
+    const ops = (await res.json()) as { status?: unknown }[];
+    const statuses = Array.isArray(ops) ? ops.map((o) => o?.status).filter((x): x is string => typeof x === "string") : [];
+    if (statuses.length === 0) return "unknown";
+    return statuses.every((x) => x === "applied") ? "applied" : "failed";
+  } catch { return "unknown"; }
+}

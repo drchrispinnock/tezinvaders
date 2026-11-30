@@ -10,9 +10,9 @@ import { blake2b } from "@noble/hashes/blake2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
 /** Blake2b-256 of the packed `code` section list (parameter, storage, code), as the node returns it. */
-export const SCRIPT_HASH = "30aadb243007ba5b65b22c3b77bbd3f35c0f0697bebedf97c6a80bd5340813f3";
+export const SCRIPT_HASH = "b9141e86a3e6afd538c7e005dc6ec9102a94a58879bab8f65ccb753cd17df7ac";
 /** Blake2b-256 of the packed list of (name, type) pairs from the node's entrypoints, sorted by name. */
-export const ENTRYPOINTS_HASH = "4c8229e712d35104192fab1344644be406f5caf0451eb23831216b534d7e3d8e";
+export const ENTRYPOINTS_HASH = "d01cbcb56b9d2f3ea65eee5ccca586b8517151f088541124404c7173ea4b991a";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Micheline = any;

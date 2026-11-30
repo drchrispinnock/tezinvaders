@@ -4,10 +4,11 @@
 // VITE_VERIFIER_URL at it.
 
 import { createServer } from "node:http";
-import { CORS_HEADERS, MAX_BODY_BYTES, handle, keysFromEnv } from "./http.ts";
+import { CORS_HEADERS, MAX_BODY_BYTES, MemoryLimiter, handle, keysFromEnv } from "./http.ts";
 
 const keys = keysFromEnv();
 const port = Number(process.env.PORT ?? 8787);
+const limiter = new MemoryLimiter();
 
 createServer((req, res) => {
   let body = "";
@@ -26,7 +27,7 @@ createServer((req, res) => {
   });
   req.on("end", () => {
     if (tooLarge) return;
-    void handle(req.method ?? "GET", new URL(req.url ?? "/", "http://x").pathname, body, keys)
+    void handle(req.method ?? "GET", new URL(req.url ?? "/", "http://x").pathname, body, keys, { ip: req.socket.remoteAddress ?? "unknown", limiter })
       .then((r) => { res.writeHead(r.status, CORS_HEADERS); res.end(r.body); });
   });
 }).listen(port, () => console.log(`verifier listening on http://localhost:${port}`));

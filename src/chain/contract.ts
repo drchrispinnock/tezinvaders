@@ -13,7 +13,7 @@ export interface GameStorage {
   entryFee: number;
   round: number;
   pool: number;
-  /** When the current round ends (ms since epoch). From then on anyone can pay it out. */
+  /** When the current round ends (ms since epoch): games started from then on do not count. Scores of earlier games are accepted for ROUND_GRACE_S more; then anyone can pay it out. */
   roundEnds: number;
   /** Seconds each new round runs for. */
   roundLength: number;
@@ -33,8 +33,6 @@ export interface PlayerState {
   best: number;
   owned: ReadonlySet<number>;
   ticket: number | null;
-  /** The round in which today's Advent door seed first counted for the leaderboard (null: not yet, or outside December). */
-  doorRound: number | null;
   /** Whether today's Advent door is claimed, from the contract's own record (survives giving the token away). */
   doorClaimed: boolean;
 }
@@ -78,7 +76,16 @@ async function rawStorage(tezos: TezosToolkit): Promise<RawStorage> {
   return contract.storage<RawStorage>();
 }
 
+/**
+ * Seconds after the deadline during which the contract still takes scores of games started before it, sells no
+ * tickets and lets only the admin end the round (GRACE in contract/tezinvaders.tz), so a burst of traffic at the
+ * deadline cannot shut out a game that was finished in time.
+ */
+export const ROUND_GRACE_S = 600;
+/** The deadline has passed: no new game counts for this round. */
 export const roundOver = (s: GameStorage, now = Date.now()): boolean => now >= s.roundEnds;
+/** The grace has passed too: anyone may end the round, and the next ticket settles it. */
+export const roundSettleable = (s: GameStorage, now = Date.now()): boolean => now >= s.roundEnds + ROUND_GRACE_S * 1000;
 
 export async function readStorage(tezos: TezosToolkit): Promise<GameStorage> {
   const raw = await rawStorage(tezos);
@@ -97,14 +104,11 @@ export async function readStorage(tezos: TezosToolkit): Promise<GameStorage> {
   };
 }
 
-/** The Advent seed's number for a door: its token id (first_token + day), seed_for(n, 1) in the contract. */
-export const doorSeedNumber = (st: Pick<GameStorage, "adventToken">, day: number): number => st.adventToken + day;
-
 /** Big map lookups for one player: their ticket this round, all-time best, which badges they hold, and today's Advent record. */
 export async function readPlayer(tezos: TezosToolkit, address: string): Promise<PlayerState> {
   const raw = await rawStorage(tezos);
   const day = adventDay(Date.now(), Date.parse(raw.advent.start));
-  const door = day === null ? null : doorSeedNumber({ adventToken: raw.advent.first_token.toNumber() }, day);
+  const door = day === null ? null : raw.advent.first_token.toNumber() + day;
   const [ticket, best, record, ...balances] = await Promise.all([
     raw.scores.get<BigNumber>(address),
     raw.best.get<BigNumber>(address),
@@ -113,7 +117,7 @@ export async function readPlayer(tezos: TezosToolkit, address: string): Promise<
   ]);
   const owned = new Set<number>();
   balances.forEach((bal, i) => { if (bal && bal.gt(0)) owned.add(BADGES[i]!.id); });
-  return { best: best?.toNumber() ?? 0, owned, ticket: ticket ? ticket.toNumber() : null, doorRound: record ? record.round.toNumber() : null, doorClaimed: record?.door === true };
+  return { best: best?.toNumber() ?? 0, owned, ticket: ticket ? ticket.toNumber() : null, doorClaimed: record?.door === true };
 }
 
 async function method(tezos: TezosToolkit, name: string) {
@@ -131,16 +135,18 @@ export async function buyTicket(tezos: TezosToolkit, entryFeeMutez: number): Pro
   return op.opHash;
 }
 
-/** Record an attested score: `expires` (unix seconds) and `proof` come from the verifier, `seed` is the game's. */
-export async function submitScore(tezos: TezosToolkit, score: number, expires: number, seed: number, proof: string): Promise<string> {
-  const op = await (await method(tezos, "submit_score"))({ score, expires: new Date(expires * 1000).toISOString(), seed, proof }).send();
+const isoTime = (unixSeconds: number): string => new Date(unixSeconds * 1000).toISOString();
+
+/** Record an attested score: `expires` (unix seconds) and `proof` come from the verifier, `started` from the game's seed ticket. */
+export async function submitScore(tezos: TezosToolkit, score: number, expires: number, started: number, proof: string): Promise<string> {
+  const op = await (await method(tezos, "submit_score"))({ score, expires: isoTime(expires), started: isoTime(started), proof }).send();
   await op.confirmation(1);
   return op.opHash;
 }
 
-/** Claim today's Advent door with an attested score (ticket holders, over 500 points, 1-25 December). */
-export async function claimAdvent(tezos: TezosToolkit, score: number, expires: number, seed: number, proof: string): Promise<string> {
-  const op = await (await method(tezos, "claim_advent"))({ score, expires: new Date(expires * 1000).toISOString(), seed, proof }).send();
+/** Claim the Advent door of the day the game started with an attested score (ticket holders, over 500 points, 1-25 December). */
+export async function claimAdvent(tezos: TezosToolkit, score: number, expires: number, started: number, proof: string): Promise<string> {
+  const op = await (await method(tezos, "claim_advent"))({ score, expires: isoTime(expires), started: isoTime(started), proof }).send();
   await op.confirmation(1);
   return op.opHash;
 }

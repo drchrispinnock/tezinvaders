@@ -1,14 +1,16 @@
-// The score verifier: replays a recorded game (src/game/sim.ts is deterministic given its seed
-// and per-tick inputs), checks the claimed score, and signs an attestation the contract checks
-// in submit_score with CHECK_SIGNATURE:
+// The score verifier. It issues each game's seed (issueGame: unpredictable, derived from its secret key,
+// at most one new seed per player, round and GAME_BUCKET_S), then replays the recorded game (src/game/sim.ts
+// is deterministic given its seed and per-tick inputs), checks the claimed score and the time the game
+// took, and signs an attestation the contract checks in submit_score and claim_advent:
 //
-//   PACK (pair (pair chain_id self_address) (pair (pair player score) (pair expires (pair round seed))))
+//   PACK (pair (pair chain_id self_address) (pair (pair player score) (pair expires (pair round started))))
 //
-// expires is a short deadline (ATTESTATION_TTL_S from now); round pins the attestation to the
-// round the player named (the contract packs its own, so a stale one fails); seed is the seed the
-// game was replayed with, and the contract only accepts the seed it prescribes for that player and
-// round or Advent day (src/chain/seed.ts), so a recording is worthless under any other seed. The contract's verifier key is the public half of
-// VERIFIER_SECRET_KEY (verifier/keygen.ts makes a pair; the admin sets it with set_verifier).
+// expires is a short deadline (ATTESTATION_TTL_S from now); round pins the attestation to the round the
+// game's seed was issued for (the contract packs its own, so a stale one fails); started is when the seed
+// was issued, which the contract compares with the round's deadline and uses as the Advent door's day.
+// Because nobody knows a seed before it is issued, and a game cannot be attested sooner after its seed
+// than it takes to play, recordings cannot be prepared in advance. The contract's verifier key is the
+// public half of VERIFIER_SECRET_KEY (verifier/keygen.ts makes a pair; the admin sets it with set_verifier).
 
 // The octez.js packages are CommonJS to Node, so they are default-imported and destructured.
 import michelCodec, { type MichelsonData, type MichelsonType } from "@tezos-x/octez.js-michel-codec";
@@ -17,6 +19,7 @@ import utils from "@tezos-x/octez.js-utils";
 const { packDataBytes } = michelCodec;
 const { InMemorySigner } = signer;
 const { encodeExpr } = utils;
+import { blake2b } from "@noble/hashes/blake2.js";
 import { decodeLog, replay } from "../src/game/sim.ts";
 
 export const ATTESTATION_TTL_S = 15 * 60;
@@ -27,6 +30,12 @@ export const ATTESTATION_TTL_S = 15 * 60;
 export const MAX_TICKS = 2_160_000;
 /** Each eligibility lookup gives up after this long, so a hanging indexer or node cannot hold the verifier. */
 export const LOOKUP_TIMEOUT_MS = 3_000;
+/** Seeds are issued per bucket of this many seconds: asking again within it gives the same seed. */
+export const GAME_BUCKET_S = 300;
+/** A game may be attested this much sooner than its ticks at 60 Hz say (clock and frame-timing slack). */
+export const TIMING_SLACK_S = 15;
+/** And this much later: time between fetching the seed and starting, pauses, and the bucket itself. */
+export const PAUSE_ALLOWANCE_S = 3600 + GAME_BUCKET_S;
 
 export interface Claim {
   chainId: string;
@@ -37,8 +46,8 @@ export interface Claim {
   expires: number;
   /** The round the score is for (the contract packs its own round number). */
   round: number;
-  /** The seed the game was replayed with; the contract requires its prescribed one. */
-  seed: number;
+  /** When the game's seed was issued (unix seconds). */
+  started: number;
 }
 
 export interface AttestRequest {
@@ -47,10 +56,21 @@ export interface AttestRequest {
   player: string;
   score: number;
   round: number;
-  seed: number;
+  /** The `started` and `tag` of the game's seed (issueGame). */
+  started: number;
+  tag: string;
   /** encodeLog() text of the game's inputs. */
   log: string;
 }
+
+/** A request for a game seed: who will play, where, in which round. */
+export interface GameRequest { chainId: string; contract: string; player: string; round: number }
+
+/**
+ * A game's seed and the exact time it was issued (unix seconds), with the verifier's tag over that time, so
+ * the attestation request can name `started` again but not move it earlier.
+ */
+export interface GameTicket { round: number; started: number; seed: number; tag: string }
 
 export interface Attestation {
   proof: string;
@@ -109,7 +129,7 @@ async function rpcHasTicket(rpcUrl: string, net: KnownNetwork, player: string, f
  * Fails closed: when nobody answers, the claim is refused rather than replayed, so an outage cannot be
  * used to spend the verifier's compute. Returns the reason to refuse, or null.
  */
-export async function checkEligibility(req: AttestRequest, networks: readonly KnownNetwork[], fetchFn: typeof fetch): Promise<string | null> {
+export async function checkEligibility(req: GameRequest, networks: readonly KnownNetwork[], fetchFn: typeof fetch): Promise<string | null> {
   const net = networks.find((n) => n.chainId === req.chainId && n.contractAddress && n.contractAddress === req.contract);
   if (!net) return "unknown chain or contract";
   let answered = false;
@@ -125,7 +145,7 @@ const ATTESTATION_TYPE: MichelsonType = {
   prim: "pair",
   args: [
     { prim: "pair", args: [{ prim: "chain_id" }, { prim: "address" }] },
-    { prim: "pair", args: [{ prim: "pair", args: [{ prim: "address" }, { prim: "nat" }] }, { prim: "pair", args: [{ prim: "timestamp" }, { prim: "pair", args: [{ prim: "nat" }, { prim: "nat" }] }] }] },
+    { prim: "pair", args: [{ prim: "pair", args: [{ prim: "address" }, { prim: "nat" }] }, { prim: "pair", args: [{ prim: "timestamp" }, { prim: "pair", args: [{ prim: "nat" }, { prim: "timestamp" }] }] }] },
   ],
 };
 
@@ -140,7 +160,7 @@ export function attestationBytes(c: Claim): string {
     prim: "Pair",
     args: [
       { prim: "Pair", args: [{ string: c.chainId }, { string: c.contract }] },
-      { prim: "Pair", args: [{ prim: "Pair", args: [{ string: c.player }, { int: String(c.score) }] }, { prim: "Pair", args: [{ int: String(c.expires) }, { prim: "Pair", args: [{ int: String(c.round) }, { int: String(c.seed) }] }] }] },
+      { prim: "Pair", args: [{ prim: "Pair", args: [{ string: c.player }, { int: String(c.score) }] }, { prim: "Pair", args: [{ int: String(c.expires) }, { prim: "Pair", args: [{ int: String(c.round) }, { int: String(c.started) }] }] }] },
     ],
   };
   return packDataBytes(data, ATTESTATION_TYPE).bytes;
@@ -154,38 +174,95 @@ export async function signClaim(secretKey: string, c: Claim): Promise<string> {
 
 export const verifierPublicKey = (secretKey: string): Promise<string> => new InMemorySigner(secretKey).publicKey();
 
-/** Replays the game and returns the reason the claim is wrong, or null when it holds. */
-export function checkClaim(req: AttestRequest): string | null {
-  if (!CHAIN_ID.test(req.chainId)) return "bad chain id";
-  if (!/^KT1[1-9A-HJ-NP-Za-km-z]{33}$/.test(req.contract)) return "bad contract address";
-  if (!ADDRESS.test(req.player)) return "bad player address";
-  if (!Number.isInteger(req.score) || req.score < 0) return "bad score";
+const keyed = (secretKey: string, purpose: string, text: string): Uint8Array =>
+  blake2b(new TextEncoder().encode(text), { key: blake2b(new TextEncoder().encode(`tezinvaders ${purpose}\n${secretKey}`), { dkLen: 32 }), dkLen: 32 });
+const identity = (g: GameRequest): string => `${g.chainId}|${g.contract}|${g.player}|${g.round}`;
+
+/**
+ * The seed of a player's game in a round, for the GAME_BUCKET_S bucket `started` falls in: keyed Blake2b
+ * with a key derived from the verifier's secret key, so only the verifier can compute it and nobody can
+ * know it in advance, and asking again within the bucket gives the same seed. 32 bits, like the sim's.
+ */
+export function gameSeed(secretKey: string, g: GameRequest & { started: number }): number {
+  const h = keyed(secretKey, "game seed", `${identity(g)}|${Math.floor(g.started / GAME_BUCKET_S)}`);
+  return ((h[0]! << 24) | (h[1]! << 16) | (h[2]! << 8) | h[3]!) >>> 0;
+}
+
+/** The verifier's tag over a game's exact start time. */
+export const gameTag = (secretKey: string, g: GameRequest & { started: number }): string =>
+  Buffer.from(keyed(secretKey, "game tag", `${identity(g)}|${g.started}`).slice(0, 16)).toString("hex");
+
+function checkGameRequest(req: GameRequest): string | null {
+  if (typeof req !== "object" || req === null) return "bad request";
+  if (typeof req.chainId !== "string" || !CHAIN_ID.test(req.chainId)) return "bad chain id";
+  if (typeof req.contract !== "string" || !/^KT1[1-9A-HJ-NP-Za-km-z]{33}$/.test(req.contract)) return "bad contract address";
+  if (typeof req.player !== "string" || !ADDRESS.test(req.player)) return "bad player address";
   if (!Number.isInteger(req.round) || req.round < 1) return "bad round";
-  if (!Number.isInteger(req.seed) || req.seed < 0 || req.seed > 0xffffffff) return "bad seed";
-  if (typeof req.log !== "string") return "bad input log";
-  let log: number[];
-  try { log = decodeLog(req.log, MAX_TICKS); } catch (e) { return (e as Error).message; }
-  // Exactly one game: it must end on the last input, under the seed that is signed. replay() stops
-  // stepping at game over, so a restart smuggled into the log can neither run nor change the seed.
-  const { sim, consumed } = replay(req.seed, log);
-  if (sim.phase !== "gameover") return "the game did not end";
-  if (consumed !== log.length) return "input after the game ended";
-  if (sim.seed !== req.seed) return "the game changed seed";
-  if (sim.score !== req.score) return `the replay scored ${sim.score}, not ${req.score}`;
   return null;
 }
 
-/** Verify the request and sign it. Throws ClaimError when the claim does not hold. */
-export async function attest(secretKey: string, req: AttestRequest, now = Date.now(), eligibility?: { networks: readonly KnownNetwork[]; fetchFn: typeof fetch }): Promise<Attestation> {
-  // Cheap format checks first, then the eligibility lookups, then the replay.
-  if (!CHAIN_ID.test(req.chainId) || !/^KT1[1-9A-HJ-NP-Za-km-z]{33}$/.test(req.contract) || !ADDRESS.test(req.player)) throw new ClaimError("bad chain, contract or player");
+/** Issue a ticket holder's game seed for the current bucket. Throws ClaimError when refused. */
+export async function issueGame(secretKey: string, req: GameRequest, now = Date.now(), eligibility?: { networks: readonly KnownNetwork[]; fetchFn: typeof fetch }): Promise<GameTicket> {
+  const bad = checkGameRequest(req);
+  if (bad) throw new ClaimError(bad);
   if (eligibility) {
     const refusal = await checkEligibility(req, eligibility.networks, eligibility.fetchFn);
     if (refusal) throw new ClaimError(refusal);
   }
-  const reason = checkClaim(req);
+  const g = { chainId: req.chainId, contract: req.contract, player: req.player, round: req.round, started: Math.floor(now / 1000) };
+  return { round: req.round, started: g.started, seed: gameSeed(secretKey, g), tag: gameTag(secretKey, g) };
+}
+
+/** Whether a game of `ticks` ticks could have been played between `started` and `now` (seconds). */
+export function checkTiming(started: number, ticks: number, now: number): string | null {
+  const elapsed = now - started, playing = ticks / 60;
+  if (elapsed < 0) return "the game's seed is from the future";
+  if (elapsed < playing - TIMING_SLACK_S) return "the game was submitted sooner than it can be played";
+  if (elapsed > playing + PAUSE_ALLOWANCE_S) return "the game's seed is too old";
+  return null;
+}
+
+/** Replays the game under `seed` and returns the reason the claim is wrong, or null when it holds. */
+export function checkClaim(req: AttestRequest, seed: number, log?: number[]): string | null {
+  const bad = checkGameRequest(req);
+  if (bad) return bad;
+  if (!Number.isInteger(req.score) || req.score < 0) return "bad score";
+  if (!Number.isInteger(req.started) || req.started < 0) return "bad start time";
+  if (typeof req.log !== "string") return "bad input log";
+  if (!log) {
+    try { log = decodeLog(req.log, MAX_TICKS); } catch (e) { return (e as Error).message; }
+  }
+  // Exactly one game: it must end on the last input, under the seed that is signed. replay() stops
+  // stepping at game over, so a restart smuggled into the log can neither run nor change the seed.
+  const { sim, consumed } = replay(seed, log);
+  if (sim.phase !== "gameover") return "the game did not end";
+  if (consumed !== log.length) return "input after the game ended";
+  if (sim.seed !== seed) return "the game changed seed";
+  if (sim.score !== req.score) return `the replay scored ${sim.score}, not ${req.score}`;
+  return null;
+}
+
+/**
+ * Verify the request and sign it. Throws ClaimError when the claim does not hold. Cheap checks first
+ * (format, the log's length against the time since the seed was issued), then the eligibility lookups,
+ * then the replay.
+ */
+export async function attest(secretKey: string, req: AttestRequest, now = Date.now(), eligibility?: { networks: readonly KnownNetwork[]; fetchFn: typeof fetch }): Promise<Attestation> {
+  const bad = checkGameRequest(req) ?? (!Number.isInteger(req.started) || req.started < 0 ? "bad start time" : null) ?? (typeof req.log !== "string" ? "bad input log" : null);
+  if (bad) throw new ClaimError(bad);
+  if (typeof req.tag !== "string" || req.tag !== gameTag(secretKey, req)) throw new ClaimError("bad game ticket");
+  let log: number[];
+  try { log = decodeLog(req.log, MAX_TICKS); } catch (e) { throw new ClaimError((e as Error).message); }
+  const nowS = Math.floor(now / 1000);
+  const late = checkTiming(req.started, log.length, nowS);
+  if (late) throw new ClaimError(late);
+  if (eligibility) {
+    const refusal = await checkEligibility(req, eligibility.networks, eligibility.fetchFn);
+    if (refusal) throw new ClaimError(refusal);
+  }
+  const reason = checkClaim(req, gameSeed(secretKey, req), log);
   if (reason) throw new ClaimError(reason);
-  const expires = Math.floor(now / 1000) + ATTESTATION_TTL_S;
-  const claim: Claim = { chainId: req.chainId, contract: req.contract, player: req.player, score: req.score, expires, round: req.round, seed: req.seed };
+  const expires = nowS + ATTESTATION_TTL_S;
+  const claim: Claim = { chainId: req.chainId, contract: req.contract, player: req.player, score: req.score, expires, round: req.round, started: req.started };
   return { proof: await signClaim(secretKey, claim), expires, score: req.score, verifier: await verifierPublicKey(secretKey) };
 }

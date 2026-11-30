@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { config } from "./config";
-import { aliasOf, clearAliasCache, mergeLeader, readChampions, resolveAliases } from "./tzkt";
+import { aliasOf, clearAliasCache, mergeLeader, operationStatus, readChampions, resolveAliases } from "./tzkt";
 
 const A = "tz1N29q5T3jJ2i1JEWHax7q1NRkDMADj6fof", B = "tz1gUCWWwmwEpc7eVd4NHy3UhL28K4j9L6jy", C = "tz1hr6Dvx4i686RFishFTWPeby949bjrV9KF";
 const reply = (body: unknown, ok = true) => ({ ok, json: async () => body }) as unknown as Response;
@@ -59,5 +59,19 @@ describe("readChampions", () => {
     vi.spyOn(config, "contractAddress", "get").mockReturnValue("KT1LZS5ZoLrFywLtw1ejrXbUrCAJzbPqQTo9");
     expect(await readChampions(10, fetchFn)).toEqual([{ round: 3, player: A, score: 1200 }, { round: 1, player: B, score: 9 }]);
     expect(String(fetchFn.mock.calls[0]?.[0])).toContain("/bigmaps/champions/keys?active=true&sort.desc=id");
+  });
+});
+
+describe("operationStatus", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const H = "ooPfXe1uzfFdL3xaw9HqFeLbzfZ1oj59iN5KN7LVo7t5PDioCx1";
+  const answer = (body: unknown, status = 200) => (async () => ({ ok: status < 300, status, json: async () => body })) as unknown as typeof fetch;
+  it("reads TzKT's verdict on an operation, and refuses to guess", async () => {
+    vi.spyOn(config, "tzktApi", "get").mockReturnValue("https://api.example");
+    expect(await operationStatus(H, answer([{ status: "applied" }, { status: "applied" }]))).toBe("applied");
+    expect(await operationStatus(H, answer([{ status: "applied" }, { status: "backtracked" }]))).toBe("failed");
+    expect(await operationStatus(H, answer([]))).toBe("unknown");
+    expect(await operationStatus(H, answer(null, 500))).toBe("unknown");
+    expect(await operationStatus("o&x", answer([{ status: "applied" }]))).toBe("unknown");
   });
 });

@@ -1,8 +1,12 @@
-// HTTP handling shared by the plain Node server and the Lambda handler: one endpoint,
-// POST /attest with an AttestRequest JSON body, answering an Attestation or { error }.
+// HTTP handling shared by the plain Node server and the Lambda handler:
+//   POST /game    GameRequest   -> GameTicket (the seed for a ticket holder's next game)
+//   POST /attest  AttestRequest -> Attestation (a replayed game's signed score)
+//   GET  /key                   -> the public keys and the simulation fingerprint
+// Errors answer { error }. Both POSTs count against a per-client limit first (Limiter), so one caller
+// cannot occupy the verifier's few concurrent executions.
 
 import networks from "../src/chain/networks.json" with { type: "json" };
-import { ClaimError, attest, verifierPublicKey, type AttestRequest, type KnownNetwork } from "./attest.ts";
+import { ClaimError, attest, issueGame, verifierPublicKey, type AttestRequest, type GameRequest, type KnownNetwork } from "./attest.ts";
 import { simFingerprint } from "../src/game/fingerprint.ts";
 
 /** The contracts the verifier attests for: every configured network with an address. */
@@ -27,7 +31,39 @@ export interface VerifierKeys { default: string; byChain: Record<string, string>
 
 export const keyFor = (keys: VerifierKeys, chainId: string): string => keys.byChain[chainId] ?? keys.default;
 
-export async function handle(method: string, path: string, body: string, keys: VerifierKeys): Promise<HttpResult> {
+/** Requests one client may make per minute (seed requests and attestations together). */
+export const REQUESTS_PER_MINUTE = 20;
+
+/** Counts requests per key per minute; false once the key is over `limit`. */
+export interface Limiter { take(key: string, limit: number): Promise<boolean> }
+
+/** In-process limiter for the plain server (one process sees every request). */
+export class MemoryLimiter implements Limiter {
+  private counts = new Map<string, number>();
+  private minute = 0;
+  async take(key: string, limit: number): Promise<boolean> {
+    const minute = Math.floor(Date.now() / 60_000);
+    if (minute !== this.minute) { this.counts.clear(); this.minute = minute; }
+    const n = (this.counts.get(key) ?? 0) + 1;
+    this.counts.set(key, n);
+    return n <= limit;
+  }
+}
+
+/** The limiter's key for a client address: IPv4 as is, IPv6 by its /64, which one subscriber usually holds whole. */
+export function clientKey(ip: string): string {
+  if (!ip.includes(":")) return `ip:${ip}`;
+  const [head, tail = ""] = ip.split("::");
+  const left = head ? head.split(":") : [], right = tail ? tail.split(":") : [];
+  const full = ip.includes("::") ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
+  return `ip6:${full.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, "")).join(":")}`;
+}
+
+export interface Client { ip: string; limiter: Limiter }
+
+const error = (status: number, message: string): HttpResult => ({ status, body: JSON.stringify({ error: message }) });
+
+export async function handle(method: string, path: string, body: string, keys: VerifierKeys, client?: Client): Promise<HttpResult> {
   if (method === "OPTIONS") return { status: 204, body: "" };
   if (method === "GET" && (path === "/" || path === "/key")) {
     const verifiers: Record<string, string> = { default: await verifierPublicKey(keys.default) };
@@ -35,16 +71,21 @@ export async function handle(method: string, path: string, body: string, keys: V
     // sim: the fingerprint of the simulation this verifier replays with; the site compares it with its own.
     return { status: 200, body: JSON.stringify({ verifier: verifiers.default, verifiers, sim: simFingerprint() }) };
   }
-  if (method !== "POST" || path !== "/attest") return { status: 404, body: JSON.stringify({ error: "not found" }) };
-  if (body.length > MAX_BODY_BYTES) return { status: 413, body: JSON.stringify({ error: "request too large" }) };
-  let req: AttestRequest;
-  try { req = JSON.parse(body) as AttestRequest; } catch { return { status: 400, body: JSON.stringify({ error: "bad JSON" }) }; }
+  if (method !== "POST" || (path !== "/attest" && path !== "/game")) return error(404, "not found");
+  if (body.length > MAX_BODY_BYTES) return error(413, "request too large");
+  if (client && !(await client.limiter.take(clientKey(client.ip), REQUESTS_PER_MINUTE))) return error(429, "too many requests");
+  let req: AttestRequest & GameRequest;
+  try { req = JSON.parse(body) as AttestRequest & GameRequest; } catch { return error(400, "bad JSON"); }
+  if (typeof req !== "object" || req === null || typeof req.chainId !== "string") return error(400, "bad request");
+  const eligibility = { networks: KNOWN, fetchFn: fetch };
   try {
-    return { status: 200, body: JSON.stringify(await attest(keyFor(keys, req.chainId), req, Date.now(), { networks: KNOWN, fetchFn: fetch })) };
+    const key = keyFor(keys, req.chainId);
+    const result = path === "/game" ? await issueGame(key, req, Date.now(), eligibility) : await attest(key, req, Date.now(), eligibility);
+    return { status: 200, body: JSON.stringify(result) };
   } catch (e) {
-    if (e instanceof ClaimError) return { status: 422, body: JSON.stringify({ error: e.message }) };
+    if (e instanceof ClaimError) return error(422, e.message);
     console.error(e);
-    return { status: 500, body: JSON.stringify({ error: "verifier error" }) };
+    return error(500, "verifier error");
   }
 }
 

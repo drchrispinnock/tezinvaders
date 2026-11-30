@@ -1,12 +1,11 @@
 import "./polyfills";
 import { DEFAULT_NETWORK, NETWORKS, config, hasContract, networkFromPath, pathFor } from "./chain/config";
-import { buyTicket, claimAdvent, doorSeedNumber, endRound, readPlayer, readStorage, setRoundLength, submitScore, type GameStorage } from "./chain/contract";
-import { mergeLeader, readAllTime, readChampions, readLeaderboard, readTokenIds, resolveAliases } from "./chain/tzkt";
-import { VerifierError, requestAttestation } from "./chain/verifier";
+import { buyTicket, claimAdvent, endRound, readPlayer, readStorage, setRoundLength, submitScore, type GameStorage } from "./chain/contract";
+import { mergeLeader, operationStatus, readAllTime, readChampions, readLeaderboard, readTokenIds, resolveAliases } from "./chain/tzkt";
+import { VerifierError, requestAttestation, requestGame, type GameTicket } from "./chain/verifier";
 import { ContractMismatch } from "./chain/pin";
 import { encodeLog } from "./game/sim";
 import { adventDay } from "./chain/advent";
-import { SEED_TAG_DAY, SEED_TAG_ROUND, seedFor } from "./chain/seed";
 import { BADGES } from "./chain/badges";
 import { Wallet } from "./chain/wallet";
 import { Game } from "./game/Game";
@@ -25,19 +24,26 @@ const canvas = document.getElementById("game") as HTMLCanvasElement;
 const panelRoot = document.getElementById("panel") as HTMLElement;
 
 const wallet = new Wallet();
-const state: PanelState = { address: null, storage: null, scores: [], allTime: [], badges: null, prescribedSeed: null, busy: false, status: "", error: false, pendingScore: null, pendingGame: null, switching: null, tokens: new Set() };
+const state: PanelState = { address: null, storage: null, scores: [], allTime: [], badges: null, nextGame: null, busy: false, status: "", error: false, pendingScore: null, pendingGame: null, switching: null, tokens: new Set() };
+
+/** The ticket of the game being played (null: random seed, free play). */
+let playing: GameTicket | null = null;
 
 const game = new Game(canvas, (e) => {
-  if (e.type === "start") state.pendingScore = null;
+  if (e.type === "start") {
+    state.pendingScore = null;
+    playing = state.nextGame && game.sim.seed === state.nextGame.seed ? state.nextGame : null;
+    void fetchNextGame(true);
+  }
   if (e.type === "gameover") {
     state.pendingScore = e.score;
-    state.pendingGame = { seed: game.sim.seed, log: encodeLog(game.sim.log) };
+    state.pendingGame = { ticket: playing, log: encodeLog(game.sim.log) };
   }
   if (e.type === "gameover" || e.type === "start") refreshPanel();
 });
 
-// Every game start asks for the chain-prescribed seed, so a late poll or a wallet change cannot leave a stale one.
-game.sim.seedProvider = prescribedSeed;
+// Every game start asks for the seed: the verifier's for a ticket holder, so the game can be submitted.
+game.sim.seedProvider = nextSeed;
 
 // Dev only: lets the headless probes drive the game.
 if (import.meta.env.DEV) (window as unknown as { __game: Game }).__game = game;
@@ -49,9 +55,11 @@ document.body.classList.toggle("l2", onL2);
 if (onL2) document.querySelector<HTMLLinkElement>("link[rel=icon]")?.setAttribute("href", `${import.meta.env.BASE_URL}tezos-x.svg`);
 
 function refreshPanel(): void {
-  const me = state.address;
-  game.staked = Boolean(me && state.badges?.ticket !== null && state.badges?.ticket !== undefined);
-  state.prescribedSeed = prescribedSeed();
+  // STAKED only for a game that can be submitted: during one, whether it started with the verifier's seed;
+  // between games, whether the next one will (a ticket and a seed in hand).
+  const inGame = !["intro", "title", "gameover"].includes(game.sim.phase);
+  game.staked = inGame ? playing !== null : holdsTicket() && usable(state.nextGame);
+  void fetchNextGame();
   panel.render(state);
 }
 
@@ -61,21 +69,43 @@ function setStatus(status: string, error = false): void {
   refreshPanel();
 }
 
+const holdsTicket = (): boolean => Boolean(state.address && state.badges?.ticket !== null && state.badges?.ticket !== undefined);
+
+/** A ticket for the round the page shows, recent enough to start a game with (the verifier issues a seed per 5 minutes). */
+const usable = (t: GameTicket | null): t is GameTicket =>
+  t !== null && t.round === state.storage?.round && Date.now() / 1000 - t.started < TICKET_REFRESH_S + 60;
+const TICKET_REFRESH_S = 240;
+let fetching = false;
+/** When the last request went out: a refused or failed one is not repeated for RETRY_MS (the verifier limits requests per client). */
+let lastFetch = 0;
+const RETRY_MS = 30_000;
+
 /**
- * The seed the chain prescribes for the connected ticket holder's next game: today's Advent seed inside
- * the calendar (one December game counts for the leaderboard and the door), else this round's. A door
- * seed counts for the leaderboard in one round only, so once it has (doorRound is an earlier round) the
- * round seed takes over until midnight. Free play (no wallet, no ticket) keeps random seeds; those games
- * cannot be submitted anyway.
+ * Keep a seed from the verifier ready for the connected ticket holder's next game: game starts are synchronous,
+ * so it is fetched ahead, again every few minutes (so `started`, which the verifier times the game from and the
+ * Advent door goes by, stays close to the real start), at every game start, and when the round changes.
  */
-function prescribedSeed(): number | null {
-  const me = state.address, st = state.storage, player = state.badges;
-  if (!me || !st || !hasContract() || player?.ticket === null || player?.ticket === undefined) return null;
-  const day = adventDay(Date.now(), st.adventStart);
-  const doorSpent = player.doorRound !== null && player.doorRound !== st.round;
-  return day !== null && !doorSpent
-    ? seedFor(config.contractAddress, me, doorSeedNumber(st, day), SEED_TAG_DAY)
-    : seedFor(config.contractAddress, me, st.round, SEED_TAG_ROUND);
+async function fetchNextGame(force = false): Promise<void> {
+  const me = state.address, st = state.storage;
+  if (!me || !st || !holdsTicket() || !config.verifierUrl || fetching) return;
+  if (!force && usable(state.nextGame) && Date.now() / 1000 - state.nextGame.started < TICKET_REFRESH_S) return;
+  if (Date.now() - lastFetch < (force ? 5_000 : RETRY_MS)) return;
+  lastFetch = Date.now();
+  fetching = true;
+  try {
+    const ticket = await requestGame(me, st.round);
+    if (me === state.address) state.nextGame = ticket;
+  } catch (err) {
+    console.warn("no game seed from the verifier", err);
+  } finally {
+    fetching = false;
+  }
+  refreshPanel();
+}
+
+/** The seed for a game starting now: the verifier's for a ticket holder, else null (a random seed; free play). */
+function nextSeed(): number | null {
+  return holdsTicket() && usable(state.nextGame) ? state.nextGame.seed : null;
 }
 
 /** Thrown by an action to end with a custom (non-error) status line. */
@@ -88,6 +118,7 @@ async function run<T>(label: string, fn: () => Promise<T>): Promise<T | undefine
     const result = await fn();
     state.busy = false;
     setStatus(`${label}: done`);
+    if (typeof result === "string") void checkIndexed(label, result);
     return result;
   } catch (err) {
     state.busy = false;
@@ -102,7 +133,7 @@ async function run<T>(label: string, fn: () => Promise<T>): Promise<T | undefine
 /** A short, safe description of an error: the contract's FAILWITH code when there is one, else a fixed label (the raw text, which may come from a node or a wallet, goes to the console only). */
 function describe(err: unknown): string {
   const msg = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);
-  const m = /with: \{"string":"([A-Z_]+)"\}/.exec(msg) ?? /"(BAD_FEE|NO_TICKET|NOT_ADMIN|NO_TEZ_ACCEPTED|ROUND_OVER|ROUND_RUNNING|BAD_LENGTH|BAD_PROOF|PROOF_EXPIRED|BAD_SEED|DAY_SEED_USED|IMPLICIT_ONLY|ADVENT_\w+|UNPAYABLE_\w+|FA2_\w+)"/.exec(msg);
+  const m = /with: \{"string":"([A-Z_]+)"\}/.exec(msg) ?? /"(BAD_FEE|NO_TICKET|NOT_ADMIN|NO_TEZ_ACCEPTED|ROUND_OVER|ROUND_RUNNING|ROUND_SETTLING|BAD_LENGTH|BAD_PROOF|PROOF_EXPIRED|IMPLICIT_ONLY|ADVENT_\w+|UNPAYABLE_\w+|FA2_\w+)"/.exec(msg);
   if (m) return m[1]!;
   console.error(err);
   if (/pairing cancelled|aborted|rejected|cancel/i.test(msg)) return "cancelled in the wallet";
@@ -113,9 +144,9 @@ function describe(err: unknown): string {
 }
 
 /**
- * The chain first (storage, then the player's ticket and seed), then the indexer: TzKT feeds only the
+ * The chain first (storage, then the player's ticket), then the indexer: TzKT feeds only the
  * tables and the Advent doors, each request has a timeout, and a slow or failing one never holds up
- * the ticket, the prescribed seed or the Submit button.
+ * the ticket, the game seed or the Submit button.
  */
 async function loadStorage(): Promise<GameStorage | null> {
   if (!hasContract()) return null;
@@ -148,6 +179,21 @@ async function loadStorage(): Promise<GameStorage | null> {
   return state.storage;
 }
 
+/**
+ * After the node confirmed an operation, ask TzKT too: the page's RPC could report an operation as included
+ * that never landed. Says so if TzKT reports it failed, or has still not seen it after half a minute.
+ */
+async function checkIndexed(label: string, hash: string): Promise<void> {
+  const done = `${label}: done`;
+  for (const wait of [3_000, 7_000, 20_000]) {
+    await new Promise((r) => setTimeout(r, wait));
+    const status = await operationStatus(hash);
+    if (status === "applied") return;
+    if (status === "failed") { if (state.status === done) setStatus(`${label}: TzKT reports operation ${hash.slice(0, 10)}… failed`, true); return; }
+  }
+  if (state.status === done) setStatus(`${label}: done, though TzKT has not indexed ${hash.slice(0, 10)}… yet`);
+}
+
 /** Look up TzKT aliases for everyone on the boards (and the player), re-rendering if any are new. */
 async function nameAddresses(): Promise<void> {
   const s = state.storage;
@@ -167,13 +213,13 @@ const panel = new Panel(panelRoot, {
     return hash;
   }),
   submitScore: () => run(`Submitting score ${state.pendingScore}`, async () => {
-    const score = state.pendingScore, game = state.pendingGame, player = state.address, round = state.storage?.round;
-    if (score === null || !game || round === undefined) throw new Error("no score to submit");
+    const score = state.pendingScore, game = state.pendingGame, player = state.address;
+    if (score === null || !game?.ticket) throw new Error("no score to submit");
     if (!player) throw new Error("not connected");
     setStatus("Verifying the game…");
-    const a = await requestAttestation(player, score, game, round);
+    const a = await requestAttestation(player, score, game);
     setStatus(`Submitting score ${score}…`);
-    const hash = await submitScore(wallet.tezos, a.score, a.expires, game.seed, a.proof);
+    const hash = await submitScore(wallet.tezos, a.score, a.expires, game.ticket!.started, a.proof);
     state.pendingScore = null;
     state.pendingGame = null;
     const before = state.badges?.owned ?? new Set<number>();
@@ -182,15 +228,16 @@ const panel = new Panel(panelRoot, {
     if (earned.length) throw new Status(`Badge earned: ${earned.map((b) => b.name).join(", ")}`);
     return hash;
   }),
-  claimAdvent: () => run("Claiming today's door", async () => {
+  claimAdvent: () => run("Claiming the door", async () => {
     const score = state.pendingScore, game = state.pendingGame, player = state.address, st = state.storage;
-    if (score === null || !game || !st) throw new Error("no game to claim with");
+    if (score === null || !game?.ticket || !st) throw new Error("no game to claim with");
     if (!player) throw new Error("not connected");
     setStatus("Verifying the game…");
-    const a = await requestAttestation(player, score, game, st.round);
-    setStatus("Claiming today's door…");
-    const hash = await claimAdvent(wallet.tezos, a.score, a.expires, game.seed, a.proof);
-    const day = adventDay(Date.now(), st.adventStart);
+    const a = await requestAttestation(player, score, game);
+    setStatus("Claiming the door…");
+    const hash = await claimAdvent(wallet.tezos, a.score, a.expires, game.ticket.started, a.proof);
+    // The door is the day the game's seed was issued.
+    const day = adventDay(game.ticket.started * 1000, st.adventStart);
     if (day !== null) state.tokens = new Set([...state.tokens, st.adventToken + day]);
     await loadStorage();
     return hash;
@@ -212,7 +259,7 @@ const panel = new Panel(panelRoot, {
   },
 });
 
-wallet.onAccountChange = (address) => { state.address = address; state.badges = null; state.tokens = new Set(); refreshPanel(); void loadStorage(); };
+wallet.onAccountChange = (address) => { state.address = address; state.badges = null; state.tokens = new Set(); state.nextGame = null; lastFetch = 0; refreshPanel(); void loadStorage(); };
 refreshPanel();
 wallet.restore().then((address) => { state.address = address; return loadStorage(); }).catch(() => undefined);
 loadStorage();

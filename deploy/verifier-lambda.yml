@@ -11,6 +11,17 @@ Parameters:
     Description: ARN of the Secrets Manager secret holding the verifier keys (deploy/verifier-secret.sh prints it).
     AllowedPattern: "^arn:aws:secretsmanager:.+"
 Resources:
+  # Per-client request counts (verifier/lambda.ts DynamoLimiter): one item per client and minute, expired by TTL.
+  Limits:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: tezinvaders-verifier-limits
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: k, AttributeType: S }
+      KeySchema:
+        - { AttributeName: k, KeyType: HASH }
+      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
   Role:
     Type: AWS::IAM::Role
     Properties:
@@ -30,6 +41,13 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref VerifierSecretArn
+        - PolicyName: count-requests
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt Limits.Arn
   Function:
     Type: AWS::Lambda::Function
     Properties:
@@ -37,13 +55,15 @@ Resources:
       Runtime: nodejs22.x
       Handler: lambda.handler
       Role: !GetAtt Role.Arn
-      MemorySize: 512
+      MemorySize: 1024
       Timeout: 30
-      # Caps what an anonymous caller can make the verifier spend; eligibility checks run before any replay.
-      ReservedConcurrentExecutions: 10
+      # Caps what the verifier can spend. Each client is limited to REQUESTS_PER_MINUTE (verifier/http.ts), and
+      # eligibility and timing checks run before any replay, so one caller cannot occupy these executions.
+      ReservedConcurrentExecutions: 30
       Environment:
         Variables:
           VERIFIER_SECRET_ARN: !Ref VerifierSecretArn
+          LIMITS_TABLE: !Ref Limits
       # Placeholder until deploy/verifier-deploy.sh uploads the real bundle.
       Code:
         ZipFile: |

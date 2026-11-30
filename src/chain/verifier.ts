@@ -1,6 +1,8 @@
-// Client for the score verifier (verifier/): it replays the recorded game and signs an
-// attestation that the contract's submit_score and claim_advent check. One verifier serves every
-// network; the attestation names the chain, the contract, the round and the game's seed.
+// Client for the score verifier (verifier/). Before each game a ticket holder asks it for the game's seed
+// (requestGame: unpredictable, so no recording can be prepared in advance); afterwards it replays the
+// recorded game and signs an attestation that the contract's submit_score and claim_advent check. One
+// verifier serves every network; the attestation names the chain, the contract, the round and when the
+// game's seed was issued.
 
 import { config } from "./config";
 import { simFingerprint } from "../game/fingerprint";
@@ -13,7 +15,29 @@ export interface Attestation {
   verifier: string;
 }
 
-export interface GameRecord { seed: number; log: string }
+/** A game's seed from the verifier, the time it was issued (unix seconds) and the verifier's tag over it. */
+export interface GameTicket { round: number; started: number; seed: number; tag: string }
+
+/** A finished game: the ticket it was played with (null: a random seed, so not submittable) and its inputs. */
+export interface GameRecord { ticket: GameTicket | null; log: string }
+
+const isTicket = (t: Partial<GameTicket>): t is GameTicket =>
+  Number.isInteger(t.round) && Number.isInteger(t.started) && Number.isInteger(t.seed) && t.seed! >= 0 && t.seed! <= 0xffffffff && typeof t.tag === "string" && /^[0-9a-f]{32}$/.test(t.tag);
+
+/** The seed for the connected ticket holder's next game in `round`. */
+export async function requestGame(player: string, round: number, fetchFn: typeof fetch = fetch): Promise<GameTicket> {
+  if (!config.verifierUrl) throw new Error("no score verifier configured");
+  const res = await fetchFn(`${config.verifierUrl}/game`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chainId: config.chainId, contract: config.contractAddress, player, round }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const body = (await res.json().catch(() => ({}))) as Partial<GameTicket> & { error?: string };
+  if (!res.ok) throw new VerifierError(verifierReason(body.error, res.status));
+  if (!isTicket(body) || body.round !== round) throw new Error("bad verifier answer");
+  return body;
+}
 
 /** A refusal or failure of the verifier, with a message that is safe to show (see verifierReason). */
 export class VerifierError extends Error {}
@@ -25,6 +49,10 @@ export function verifierReason(error: string | undefined, status: number): strin
   if (/did not end/.test(e)) return "the verifier could not replay the game to its end";
   if (/bad (chain|contract|player|score|round|seed)/.test(e)) return "the verifier rejected the request";
   if (/input log/.test(e)) return "the verifier could not read the game recording";
+  if (/sooner than it can be played/.test(e)) return "the verifier saw the game finish sooner than it can be played";
+  if (/seed is too old|from the future/.test(e)) return "the game's seed has expired; play a new game";
+  if (/bad game ticket/.test(e)) return "the verifier did not recognise the game's seed";
+  if (status === 429) return "too many requests to the verifier; try again in a minute";
   if (/no ticket/.test(e)) return "the verifier sees no ticket for this round yet; try again in a minute";
   if (/ticket check unavailable/.test(e)) return "the verifier cannot reach the chain right now; try again shortly";
   if (status === 413) return "the game recording is too large";
@@ -40,13 +68,15 @@ export async function verifierSim(fetchFn: typeof fetch = fetch): Promise<string
   } catch { return null; }
 }
 
-/** `round` is the round the score is for; the contract packs its own round number, so a mismatch is refused. */
-export async function requestAttestation(player: string, score: number, game: GameRecord, round: number, fetchFn: typeof fetch = fetch): Promise<Attestation> {
+/** An attestation for a game played with a verifier-issued seed, for the round its ticket names. */
+export async function requestAttestation(player: string, score: number, game: GameRecord, fetchFn: typeof fetch = fetch): Promise<Attestation> {
   if (!config.verifierUrl) throw new Error("no score verifier configured");
+  const t = game.ticket;
+  if (!t) throw new VerifierError("that game was not played with a seed from the verifier; play again to submit");
   const res = await fetchFn(`${config.verifierUrl}/attest`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chainId: config.chainId, contract: config.contractAddress, player, score, round, seed: game.seed, log: game.log }),
+    body: JSON.stringify({ chainId: config.chainId, contract: config.contractAddress, player, score, round: t.round, started: t.started, tag: t.tag, log: game.log }),
   });
   const body = (await res.json().catch(() => ({}))) as Partial<Attestation> & { error?: string };
   if (!res.ok) {

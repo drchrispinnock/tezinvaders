@@ -5,8 +5,9 @@
 #   3  entry_fee      mutez          price of one ticket for the current round
 #   5  round          nat            current round number (starts at 1)
 #   7  pool           mutez          prize pool for the current round
-#   9  round_ends     timestamp      from this moment anyone may call end_round, submit_score refuses, and the
-#                                    next play settles the round itself before taking the ticket
+#   9  round_ends     timestamp      games started from this moment no longer count; scores of games started
+#                                    before it are accepted for GRACE (600 s) more, then anyone may call end_round
+#                                    and the next play settles the round itself before taking the ticket
 #   11 round_length   int            seconds; each new round ends NOW + round_length
 #   13 advent         pair timestamp nat          Advent calendar: start (1 December 00:00 UTC) and the first of its 25 token ids
 #   15 verifier       key            signs score attestations (verifier/attest.ts); submit_score checks them
@@ -14,7 +15,7 @@
 #   19 scores         big_map address nat         this round's best score per ticket holder (TzKT serves the table)
 #   21 champions      big_map nat (pair address nat)  hall of fame: round -> (winner, score) (lazy, so gas does not grow with history)
 #   23 best           big_map address nat         all-time best score per player; badges are minted when it rises
-#   25 advent_days    big_map (pair player token) (pair round door) per Advent door (token id): the round its seed scored in, and whether it was claimed
+#   25 advent_days    big_map (pair player token) (pair round door) per Advent door (token id) claimed: the round it was claimed in, True
 #   27 ledger         big_map (pair owner token_id) nat                  FA2 balances
 #   29 operators      big_map (pair owner (pair operator token_id)) unit FA2 operators
 #   31 token_metadata big_map nat (pair nat (map string bytes))          TZIP-12 token metadata (TZIP-21 keys)
@@ -25,28 +26,31 @@
 #   3 Yen TezInvader     8000    4 TezInvaders Mothership   12000
 #
 # Entrypoints:
-#   play              pay exactly entry_fee (implicit accounts only); grants a ticket (score 0, not a lead) and grows the pool. After the
-#                     deadline it first settles the finished round (see end_round) and the ticket
-#                     goes into the new one, so payouts never depend on an off-chain caller
-#   submit_score      ((score, expires), (seed, proof)): ticket holders record a score the verifier attested to.
+#   play              pay exactly entry_fee (implicit accounts only); grants a ticket (score 0, not a lead) and grows the pool.
+#                     Refused (ROUND_SETTLING) during the GRACE after the deadline; after that it first settles the
+#                     finished round (see end_round) and the ticket goes into the new one, so payouts never depend on an
+#                     off-chain caller
+#   submit_score      ((score, expires), (started, proof)): ticket holders record a score the verifier attested to.
 #                     proof is the verifier's signature over
-#                     PACK (pair (pair chain_id self_address) (pair (pair sender score) (pair expires (pair round seed)))),
-#                     accepted while NOW <= expires. Kept only if higher than their best; takes the
-#                     round lead when strictly higher than the leader's; mints badges
+#                     PACK (pair (pair chain_id self_address) (pair (pair sender score) (pair expires (pair round started)))),
+#                     accepted while NOW <= expires, for a game started before round_ends and until round_ends + GRACE.
+#                     `started` is when the verifier issued the game's seed (verifier/attest.ts: seeds are unpredictable,
+#                     and a game cannot be submitted sooner than it takes to play). Kept only if higher than their best;
+#                     takes the round lead when strictly higher than the leader's; mints badges
 #   end_round         pay the whole pool to the leader, archive them, start a new round. A round nobody
 #                     scored in has no leader: its pool carries over to the next round and nothing is archived.
-#                     Admin at any time; anyone once round_ends has passed.
+#                     Admin at any time; anyone once round_ends + GRACE has passed.
 #   set_entry_fee m   admin: change the ticket price
 #   set_round_length  admin: seconds per round; also reschedules the current round to NOW + length
 #   set_verifier k    admin: rotate the attestation key
-#   claim_advent      ((score, expires), (seed, proof)): a ticket holder with an attested score over 500 on day d of
-#                     the Advent window (0 <= d <= 24 from advent.start, by the chain clock), played with seed
-#                     seed_for(advent.first_token + d, 1), is minted that token, once per player per door, before round_ends
+#   claim_advent      ((score, expires), (started, proof)), attested as for submit_score: a ticket holder with a score over
+#                     500 in a game started on day d of the Advent window (0 <= d <= 24 from advent.start) is minted token
+#                     advent.first_token + d, once per player per door; same deadline rules as submit_score
 #   set_advent        admin: (start, first_token) for the next calendar; first_token stays the same (moving the
 #                     dates) or starts a fresh range at or above the old first_token + 25
 #   set_token_metadata admin: replace one badge's TZIP-21 token_info (e.g. to move the images)
 #   transfer / balance_of / update_operators   TZIP-12 (FA2)
-parameter (or (or (or (unit %play) (pair %submit_score (pair (nat %score) (timestamp %expires)) (pair (nat %seed) (signature %proof))))
+parameter (or (or (or (unit %play) (pair %submit_score (pair (nat %score) (timestamp %expires)) (pair (timestamp %started) (signature %proof))))
                   (or (unit %end_round) (mutez %set_entry_fee)))
               (or (or (or (int %set_round_length)
                           (list %transfer (pair (address %from_)
@@ -58,7 +62,7 @@ parameter (or (or (or (unit %play) (pair %submit_score (pair (nat %score) (times
                                                       (pair %remove_operator (address %owner) (pair (address %operator) (nat %token_id)))))))
                   (or (or (pair %set_token_metadata (nat %token_id) (map %token_info string bytes))
                           (key %set_verifier))
-                      (or (pair %claim_advent (pair (nat %score) (timestamp %expires)) (pair (nat %seed) (signature %proof)))
+                      (or (pair %claim_advent (pair (nat %score) (timestamp %expires)) (pair (timestamp %started) (signature %proof)))
                           (pair %set_advent (timestamp %start) (nat %first_token))))));
 storage (pair (address %admin)
               (mutez %entry_fee)
@@ -108,18 +112,30 @@ code {
            DUP; GET 11; NOW; ADD; UPDATE 9;
            SWAP; PAIR };
        DUG 2;                                                      # param : storage : settle
-       # seed_for (pair n tag) -> nat: the seed the chain prescribes for a game, so a recording cannot be
-       # re-attested under another seed or kept for a later round (src/chain/seed.ts mirrors it):
-       #   NAT (first 4 bytes of BLAKE2B (PACK (Pair (Pair self sender) (Pair n tag))))
-       # with tag 0 and the round number, or tag 1 and the Advent door's token id (advent.first_token + day),
-       # so a new calendar (set_advent with a fresh range) gets new seeds.
+       # attested ((score, expires), (started, proof)) (round_ends, (round, verifier)) -> (score, started): the checks
+       # submit_score and claim_advent share. The game must have started before the deadline and be submitted within
+       # GRACE (600 s) after it, the proof must not have expired, and the verifier must have signed
+       #   PACK (pair (pair chain_id self) (pair (pair sender score) (pair expires (pair round started))))
+       # with this contract's round, so a proof is good for one player, contract, chain and round.
        LAMBDA
-         (pair nat nat)
-         nat
-         { SENDER; SELF_ADDRESS; PAIR; PAIR; PACK; BLAKE2B;
-           PUSH nat 4; PUSH nat 0; SLICE;
-           IF_NONE { PUSH string "BAD_SEED"; FAILWITH } { NAT } };
-       DUG 3;                                                      # param : storage : settle : seed_for
+         (pair (pair (pair nat timestamp) (pair timestamp signature)) (pair timestamp (pair nat key)))
+         (pair nat timestamp)
+         { UNPAIR; UNPAIR; UNPAIR; DIG 2; UNPAIR;                    # started : proof : score : expires : ctx
+           DIG 3; DIG 3;                                             # score : expires : started : proof : ctx
+           DUP 5; CAR; DUP 4; COMPARE; LT;                           # started < round_ends
+           IF {} { PUSH string "ROUND_OVER"; FAILWITH };
+           PUSH int 600; DUP 6; CAR; ADD; NOW; COMPARE; LT;          # NOW < round_ends + GRACE
+           IF {} { PUSH string "ROUND_OVER"; FAILWITH };
+           DUP 2; NOW; COMPARE; LE;                                  # NOW <= expires
+           IF {} { PUSH string "PROOF_EXPIRED"; FAILWITH };
+           DUP 3; DUP 6; GET 3; PAIR; DUP 3; PAIR;                   # (expires, (round, started)) : score : expires : started : proof : ctx
+           DUP 2; SENDER; PAIR; PAIR;
+           SELF_ADDRESS; CHAIN_ID; PAIR; PAIR; PACK;                 # bytes : score : expires : started : proof : ctx
+           DIG 4; DUP 6; GET 4;                                      # key : proof : bytes : score : expires : started : ctx
+           CHECK_SIGNATURE;
+           IF {} { PUSH string "BAD_PROOF"; FAILWITH };              # score : expires : started : ctx
+           SWAP; DROP; DIG 2; DROP; PAIR };
+       DUG 3;                                                      # param : storage : settle : attested
        IF_LEFT
          { IF_LEFT
              { IF_LEFT
@@ -131,9 +147,12 @@ code {
                    # whose default entrypoint fails would make every settlement revert and trap the pool.
                    SENDER; SOURCE; COMPARE; EQ;
                    IF {} { PUSH string "IMPLICIT_ONLY"; FAILWITH };
-                   # Past the deadline: settle the old round first; this ticket is for the new one.
+                   # Past the deadline and its GRACE (scores of games started before the deadline may still arrive,
+                   # so no tickets meanwhile): settle the old round first; this ticket is for the new one.
                    DUP; GET 9; NOW; COMPARE; GE;
-                   IF { DUP 2; SWAP; EXEC; UNPAIR } { NIL operation };  # ops : storage : settle
+                   IF { DUP; GET 9; PUSH int 600; ADD; NOW; COMPARE; GE;
+                        IF { DUP 2; SWAP; EXEC; UNPAIR } { PUSH string "ROUND_SETTLING"; FAILWITH } }
+                      { NIL operation };                              # ops : storage : settle
                    SWAP;                                              # storage : ops : settle
                    # Refuse ticket holders we could never pay out to.
                    SENDER; CONTRACT unit;
@@ -145,59 +164,11 @@ code {
                      { DUP; GET 19; PUSH nat 0; SOME; SENDER; UPDATE; UPDATE 19 }
                      { DROP };
                    SWAP; PAIR }
-                 { # --- submit_score ---   ((score, expires), (seed, proof)) : storage : settle
+                 { # --- submit_score ---   ((score, expires), (started, proof)) : storage : settle : attested
                    PUSH mutez 0; AMOUNT; COMPARE; EQ;
                    IF {} { PUSH string "NO_TEZ_ACCEPTED"; FAILWITH };
-                   DUP 2; GET 9; NOW; COMPARE; LT;
-                   IF {} { PUSH string "ROUND_OVER"; FAILWITH };
-                   UNPAIR; SWAP; UNPAIR; DIG 2; UNPAIR;             # new : expires : seed : proof : storage : settle
-                   DUP 2; NOW; COMPARE; LE;                         # NOW <= expires
-                   IF {} { PUSH string "PROOF_EXPIRED"; FAILWITH };
-                   # The verifier signed PACK (pair (pair chain_id self) (pair (pair sender score) (pair expires (pair round seed)))).
-                   DUP 3; DUP 6; GET 5; PAIR; DUP 3; PAIR;          # (expires, (round, seed)) : new : expires : seed : proof : storage : settle
-                   DUP 2; SENDER; PAIR; PAIR;
-                   SELF_ADDRESS; CHAIN_ID; PAIR; PAIR; PACK;         # bytes : new : expires : seed : proof : storage : settle
-                   DIG 4; DUP 6; GET 15;                            # key : proof : bytes : new : expires : seed : storage : settle
-                   CHECK_SIGNATURE;
-                   IF {} { PUSH string "BAD_PROOF"; FAILWITH };
-                   SWAP; DROP;                                      # new : seed : storage : settle
-                   # The game must have used the seed the chain prescribes (seed_for): this round's, or inside
-                   # the Advent window today's door seed, or yesterday's within GRACE (1800 s) of midnight for
-                   # a game that spanned it. A day seed counts for the leaderboard in one round only
-                   # (advent_days remembers which), so a December recording cannot be re-attested next round.
-                   DUP 2; PUSH nat 0; DUP 5; GET 5; PAIR;            # (round, 0) : seed : new : seed : storage : settle : seed_for
-                   DUP 7; SWAP; EXEC;                               # round seed : seed : new : seed : storage : settle : seed_for
-                   COMPARE; EQ;                                     # ok? : new : seed : storage : settle : seed_for
-                   IF {}
-                      { DUP 3; GET 13; CAR; NOW; SUB; ISNAT;
-                        IF_NONE { PUSH string "BAD_SEED"; FAILWITH } {};
-                        PUSH nat 86400; SWAP; EDIV;
-                        IF_NONE { PUSH string "BAD_SEED"; FAILWITH } { UNPAIR };   # day : into : new : seed : storage : settle : seed_for
-                        DUP; PUSH nat 24; COMPARE; LT;
-                        IF { PUSH string "BAD_SEED"; FAILWITH } {};
-                        PUSH nat 1; DUP 6; GET 13; CDR; DUP 3; ADD; PAIR; DUP 8; SWAP; EXEC;  # seed_for(first + day, 1) : day : into : new : seed : …
-                        DUP 5; COMPARE; EQ;
-                        IF { SWAP; DROP }                            # day : new : seed : storage : settle : seed_for
-                           { SWAP; PUSH nat 1800; SWAP; COMPARE; LT;   # into < GRACE : day : new : seed : …
-                             IF {} { PUSH string "BAD_SEED"; FAILWITH };
-                             PUSH nat 1; SWAP; SUB; ISNAT;
-                             IF_NONE { PUSH string "BAD_SEED"; FAILWITH } {};   # day-1 : new : seed : …
-                             PUSH nat 1; DUP 5; GET 13; CDR; DUP 3; ADD; PAIR; DUP 7; SWAP; EXEC;   # yesterday's seed : day-1 : new : seed : …
-                             DUP 4; COMPARE; EQ;
-                             IF {} { PUSH string "BAD_SEED"; FAILWITH } };      # day-1 : new : seed : storage : settle : seed_for
-                        DUP 4; GET 13; CDR; ADD;                     # token : new : seed : storage : settle : seed_for
-                        # advent_days[(sender, token)] = (round first scored in, door claimed): the same door seed
-                        # may be submitted again only in that round (improvements), never in a later one.
-                        DUP 4; GET 25; DUP 2; SENDER; PAIR; GET;     # entry? : token : new : seed : storage : settle : seed_for
-                        IF_NONE { PUSH bool False }
-                                { UNPAIR; DUP 6; GET 5; COMPARE; EQ;
-                                  IF {} { PUSH string "DAY_SEED_USED"; FAILWITH } };   # door : token : new : seed : storage : …
-                        DUP 5; GET 5; PAIR;                          # (round, door) : token : new : seed : storage : settle : seed_for
-                        SOME; SWAP; SENDER; PAIR;                    # (sender, token) : Some (round, door) : new : seed : storage : …
-                        DUP 5; GET 25; DUG 2; UPDATE;                # advent_days' : new : seed : storage : settle : seed_for
-                        DIG 3; SWAP; UPDATE 25;                      # storage' : new : seed : settle : seed_for
-                        DUG 2 };                                     # new : seed : storage : settle : seed_for
-                   SWAP; DROP;                                      # new : storage : settle : seed_for
+                   DUP 2; GET 15; DUP 3; GET 5; PAIR; DUP 3; GET 9; PAIR; SWAP; PAIR;   # (claim, (ends, (round, key))) : storage : …
+                   DUP 4; SWAP; EXEC; CAR;                          # new : storage : settle : attested
                    DUP 2; GET 19; SENDER; GET;
                    IF_NONE { PUSH string "NO_TICKET"; FAILWITH } {};
                    # old : new : storage
@@ -241,7 +212,7 @@ code {
                    DROP;
                    DUP; GET 1; SENDER; COMPARE; EQ;
                    IF {}
-                      { DUP; GET 9; NOW; COMPARE; GE;
+                      { DUP; GET 9; PUSH int 600; ADD; NOW; COMPARE; GE;   # round_ends + GRACE
                         IF {} { PUSH string "ROUND_RUNNING"; FAILWITH } };
                    DUP 2; SWAP; EXEC }
                  { # --- set_entry_fee ---                          fee : storage
@@ -335,62 +306,38 @@ code {
                        UPDATE 15;
                        NIL operation; PAIR } }
                  { IF_LEFT
-                     { # --- claim_advent --- ((score, expires), (seed, proof)) : storage : settle
+                     { # --- claim_advent --- ((score, expires), (started, proof)) : storage : settle : attested
                        PUSH mutez 0; AMOUNT; COMPARE; EQ;
                        IF {} { PUSH string "NO_TEZ_ACCEPTED"; FAILWITH };
-                       # A ticket counts for doors as long as for scores: until the round's deadline.
-                       DUP 2; GET 9; NOW; COMPARE; LT;
-                       IF {} { PUSH string "ROUND_OVER"; FAILWITH };
-                       UNPAIR; SWAP; UNPAIR; DIG 2; UNPAIR;         # score : expires : seed : proof : storage : settle
-                       DUP 2; NOW; COMPARE; LE;
-                       IF {} { PUSH string "PROOF_EXPIRED"; FAILWITH };
-                       DUP 3; DUP 6; GET 5; PAIR; DUP 3; PAIR;      # (expires, (round, seed)) : score : expires : seed : proof : storage : settle
-                       DUP 2; SENDER; PAIR; PAIR;
-                       SELF_ADDRESS; CHAIN_ID; PAIR; PAIR; PACK;     # bytes : score : expires : seed : proof : storage : settle
-                       DIG 4; DUP 6; GET 15;
-                       CHECK_SIGNATURE;
-                       IF {} { PUSH string "BAD_PROOF"; FAILWITH };
-                       SWAP; DROP;                                  # score : seed : storage : settle
-                       DUP 3; GET 19; SENDER; MEM;                  # score : seed : storage : settle
+                       DUP 2; GET 15; DUP 3; GET 5; PAIR; DUP 3; GET 9; PAIR; SWAP; PAIR;
+                       DUP 4; SWAP; EXEC; UNPAIR;                   # score : started : storage : settle : attested
+                       DUP 3; GET 19; SENDER; MEM;
                        IF {} { PUSH string "NO_TICKET"; FAILWITH };
                        PUSH nat 500; SWAP; COMPARE; GT;             # score > 500
-                       IF {} { PUSH string "ADVENT_SCORE"; FAILWITH };      # seed : storage : settle
-                       # Which door: day = (NOW - start) / 86400, within 0..24; `into` = seconds into that day.
-                       DUP 2; GET 13; CAR; NOW; SUB;                # secs : seed : storage : settle : seed_for
+                       IF {} { PUSH string "ADVENT_SCORE"; FAILWITH };      # started : storage : settle : attested
+                       # Which door: the day the game started, (started - start) / 86400, within 0..24.
+                       DUP 2; GET 13; CAR; SWAP; SUB;               # started - start : storage : …
                        ISNAT; IF_NONE { PUSH string "ADVENT_CLOSED"; FAILWITH } {};
                        PUSH nat 86400; SWAP; EDIV;
-                       IF_NONE { PUSH string "ADVENT_CLOSED"; FAILWITH } { UNPAIR };   # day : into : seed : storage : settle : seed_for
+                       IF_NONE { PUSH string "ADVENT_CLOSED"; FAILWITH } { CAR };   # day : storage : settle : attested
                        DUP; PUSH nat 24; COMPARE; LT;
                        IF { PUSH string "ADVENT_CLOSED"; FAILWITH } {};
-                       # The door the game was seeded for: today's (seed_for(first_token + day, 1)) or, within GRACE
-                       # (1800 s) of midnight, yesterday's for a game that spanned it. One game opens one door.
-                       PUSH nat 1; DUP 5; GET 13; CDR; DUP 3; ADD; PAIR; DUP 7; SWAP; EXEC;  # today's seed : day : into : seed : storage : settle : seed_for
-                       DUP 4; COMPARE; EQ;
-                       IF { SWAP; DROP }                            # door = day : seed : storage : settle : seed_for
-                          { SWAP; PUSH nat 1800; SWAP; COMPARE; LT;   # into < GRACE : day : seed : …
-                            IF {} { PUSH string "BAD_SEED"; FAILWITH };
-                            PUSH nat 1; SWAP; SUB; ISNAT;
-                            IF_NONE { PUSH string "BAD_SEED"; FAILWITH } {};   # day-1 : seed : storage : settle : seed_for
-                            PUSH nat 1; DUP 4; GET 13; CDR; DUP 3; ADD; PAIR; DUP 6; SWAP; EXEC;   # yesterday's seed : day-1 : seed : …
-                            DUP 3; COMPARE; EQ;
-                            IF {} { PUSH string "BAD_SEED"; FAILWITH } };      # door = day-1 : seed : storage : settle : seed_for
-                       SWAP; DROP;                                  # day : storage : settle : seed_for
-                       DUP 2; GET 13; CDR; ADD;                     # token : storage : settle : seed_for
-                       # One door per player: advent_days[(sender, token)].door, which a transfer cannot reset.
-                       DUP 2; GET 25; DUP 2; SENDER; PAIR; GET;     # entry? : token : storage : settle : seed_for
+                       DUP 2; GET 13; CDR; ADD;                     # token : storage : settle : attested
+                       # One door per player: advent_days[(sender, token)], which a transfer cannot reset.
+                       DUP 2; GET 25; DUP 2; SENDER; PAIR; GET;     # entry? : token : storage : settle : attested
                        IF_NONE { PUSH bool False; DUP 3; GET 5; PAIR } {};   # (round, claimed) : token : storage : …
                        UNPAIR; SWAP;
                        IF { PUSH string "ADVENT_CLAIMED"; FAILWITH } {};    # round : token : storage : …
                        PUSH bool True; SWAP; PAIR;                  # (round, True) : token : storage : …
                        SOME; DUP 2; SENDER; PAIR;                   # (sender, token) : Some (round, True) : token : storage : …
-                       DUP 4; GET 25; DUG 2; UPDATE;                # advent_days' : token : storage : settle : seed_for
-                       DIG 2; SWAP; UPDATE 25; SWAP;                # token : storage' : settle : seed_for
+                       DUP 4; GET 25; DUG 2; UPDATE;                # advent_days' : token : storage : settle : attested
+                       DIG 2; SWAP; UPDATE 25; SWAP;                # token : storage' : settle : attested
                        # Mint one.
-                       DUP 2; GET 27; DUP 2; SENDER; PAIR;          # (sender, token) : ledger : token : storage : settle : seed_for
+                       DUP 2; GET 27; DUP 2; SENDER; PAIR;          # (sender, token) : ledger : token : storage : settle : attested
                        DUP 2; DUP 2; GET;
                        IF_NONE { PUSH nat 0 } {};
-                       PUSH nat 1; ADD; SOME; SWAP; UPDATE;         # ledger' : token : storage : settle : seed_for
-                       DIG 2; SWAP; UPDATE 27;                      # storage : token : settle : seed_for
+                       PUSH nat 1; ADD; SOME; SWAP; UPDATE;         # ledger' : token : storage : settle : attested
+                       DIG 2; SWAP; UPDATE 27;                      # storage : token : settle : attested
                        SWAP; DROP;
                        NIL operation; PAIR }
                      { # --- set_advent ---                     (start, first_token) : storage
@@ -399,7 +346,7 @@ code {
                        DUP 2; GET 1; SENDER; COMPARE; EQ;
                        IF {} { PUSH string "NOT_ADMIN"; FAILWITH };
                        # Same tokens (moving the dates), or a fresh range past the current one, so a new calendar never
-                       # reuses a door's records or seeds, nor reaches back to badge ids or an older calendar.
+                       # reuses a door's claim records, nor reaches back to badge ids or an older calendar.
                        DUP 2; GET 13; CDR; DUP 2; CDR;              # new first : old first : (start, first) : storage
                        DUP 2; DUP 2; COMPARE; EQ;
                        IF { DROP 2 }

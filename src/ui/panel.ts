@@ -1,8 +1,8 @@
 import { ADVENT_DAYS, ADVENT_THRESHOLD, adventDay, adventImageUrl } from "../chain/advent";
 import { BADGES, badgeDataUri, badgeFor } from "../chain/badges";
 import { CHAINS, DEFAULT_NETWORK, LAYERS, LAYER_SWITCH, config, formatTez, hasContract, isLayer, networkFor, pathFor, shortAddress, type NetworkName } from "../chain/config";
-import { roundOver, type GameStorage, type PlayerState, type ScoreEntry } from "../chain/contract";
-import type { GameRecord } from "../chain/verifier";
+import { ROUND_GRACE_S, roundOver, roundSettleable, type GameStorage, type PlayerState, type ScoreEntry } from "../chain/contract";
+import type { GameRecord, GameTicket } from "../chain/verifier";
 import { aliasOf } from "../chain/tzkt";
 import FAKE_LEADERBOARD from "../data/leaderboard.json";
 
@@ -25,8 +25,8 @@ export interface PanelState {
   pendingScore: number | null;
   /** The recorded game behind pendingScore, for the verifier. */
   pendingGame: GameRecord | null;
-  /** The seed the chain prescribes for the connected ticket holder now (null in free play); a pending game with another seed cannot be submitted. */
-  prescribedSeed: number | null;
+  /** The verifier's seed for the connected ticket holder's next game (null until fetched, and in free play). */
+  nextGame: GameTicket | null;
   /** Token ids the connected player holds (from TzKT): Advent doors are adventToken + day. */
   tokens: ReadonlySet<number>;
   /** Label of the network being navigated to, shown as a banner while the page changes. */
@@ -41,13 +41,20 @@ export interface PanelActions {
   endRound(): void;
   /** Admin: set the round length (seconds) and reschedule the current round to end that long from now. */
   setRoundLength(seconds: number): void;
-  /** Claim today's Advent door with the pending game. */
+  /** Claim the Advent door of the day the pending game started. */
   claimAdvent(): void;
   switchNetwork(name: NetworkName): void;
 }
 
-/** The TzKT alias when the account has one, otherwise the shortened address. */
-export const displayName = (address: string): string => esc(aliasOf(address) ?? shortAddress(address));
+/**
+ * The TzKT alias when the account has one, otherwise the shortened address. An alias always carries the
+ * address's last four characters as well: TzKT names accounts, and a borrowed name ("TezInvaders admin")
+ * must not pass for the real account.
+ */
+export const displayName = (address: string): string => {
+  const alias = aliasOf(address);
+  return alias ? `${esc(alias)}<span class="tail"> …${esc(address.slice(-4))}</span>` : esc(shortAddress(address));
+};
 
 /**
  * The name as a link to the account on the network's TzKT explorer, opening in a new tab. Addresses are
@@ -122,6 +129,11 @@ export class Panel {
     const hasTicket = ticket !== null;
     const isAdmin = Boolean(me && s.storage && s.storage.admin === me);
     const over = s.storage ? roundOver(s.storage) : false;
+    const settleable = s.storage ? roundSettleable(s.storage) : false;
+    // A pending game counts for this round if it was played with this round's seed, started before the
+    // deadline, and the grace after it has not run out.
+    const pendingTicket = s.pendingGame?.ticket ?? null;
+    const submittable = Boolean(s.storage && pendingTicket && pendingTicket.round === s.storage.round && pendingTicket.started * 1000 < s.storage.roundEnds && !settleable);
     const dis = s.busy ? "disabled" : "";
 
     const hasL2 = CHAINS.find((c) => c.name === config.chain)?.hasL2 ?? false;
@@ -149,25 +161,29 @@ export class Panel {
     } else {
       const st = s.storage;
       const endsAt = new Date(st.roundEnds).toLocaleString();
-      const deadline = over
+      const graceLeft = st.roundEnds + ROUND_GRACE_S * 1000 - Date.now();
+      const deadline = settleable
         ? `<span class="danger" title="${endsAt}">over · awaiting payout</span>`
+        : over
+        ? `<span class="danger" title="${endsAt}">closing · scores for ${formatDuration(graceLeft)}</span>`
         : `<span title="${endsAt}">ends in ${formatDuration(st.roundEnds - Date.now())}</span>`;
       const roundLengthHours = String(Math.round(st.roundLength / 36) / 100);
-      const canPayOut = isAdmin || (me && over);
+      const canPayOut = isAdmin || (me && settleable);
       poolHtml = `
         <div class="row"><span>Round ${st.round}</span>${deadline}</div>
         <div class="row"><span>Prize pool</span><span class="big">${formatTez(st.pool)}</span></div>
         <div class="row"><span>Entry fee</span><span>${formatTez(st.entryFee)}</span></div>
         <div class="row">
-          <span>${over ? `Next ticket settles it and starts round ${st.round + 1}` : hasTicket ? `Ticket held · best ${ticket ?? 0}` : `<span class="free">Free play</span>`}</span>
-          <button data-action="buyTicket" ${dis} ${!me ? "disabled" : ""}>${hasTicket && !over ? "Top up pool" : "Buy ticket"}</button>
+          <span>${settleable ? `Next ticket settles it and starts round ${st.round + 1}` : over ? "Tickets reopen once the round settles" : hasTicket ? `Ticket held · best ${ticket ?? 0}` : `<span class="free">Free play</span>`}</span>
+          <button data-action="buyTicket" ${dis} ${!me || (over && !settleable) ? "disabled" : ""}>${hasTicket && !over ? "Top up pool" : "Buy ticket"}</button>
         </div>
         ${hasTicket ? "" : `<p class="muted">${me ? "Buy a ticket to submit your score." : "Connect your wallet and buy a ticket to submit your score."}</p>`}
-        <p class="muted">The best score above 0 at the deadline takes the pool. If nobody scores, it carries over to the next round.</p>
+        <p class="muted">The best score above 0 at the deadline takes the pool (games started before it can be submitted for ${ROUND_GRACE_S / 60} minutes after). If nobody scores, it carries over to the next round.</p>
+        ${hasTicket && !over && !s.nextGame && config.verifierUrl ? `<p class="muted">Getting your game seed from the verifier…</p>` : ""}
         ${s.pendingScore !== null && hasTicket && s.pendingScore > (ticket ?? 0)
-          ? s.pendingGame && s.prescribedSeed !== null && s.pendingGame.seed !== s.prescribedSeed
-            ? `<div class="row"><span class="muted">New best ${s.pendingScore}, but that game was played before your ticket or in another round; play again to submit</span></div>`
-            : over
+          ? !pendingTicket || pendingTicket.round !== st.round
+            ? `<div class="row"><span class="muted">New best ${s.pendingScore}, but that game was not played with a seed for this round; play again to submit</span></div>`
+            : !submittable
             ? `<div class="row"><span class="muted">New best ${s.pendingScore}, but the round is over</span></div>`
             : !config.verifierUrl
               ? `<div class="row"><span class="muted">New best ${s.pendingScore}, but no score verifier is configured</span></div>`
@@ -182,16 +198,16 @@ export class Panel {
     }
 
     const badgesHtml = hasContract() ? this.badges(s, me) : "";
-    const adventHtml = hasContract() && s.storage ? this.advent(s, me, hasTicket, over) : "";
+    const adventHtml = hasContract() && s.storage ? this.advent(s, me, hasTicket, submittable) : "";
 
     // One table: the round's on-chain scores and the stand-in entries ranked together (src/data/leaderboard.json),
     // the latter dimmed and dropped once the same address holds a real ticket.
-    const real = s.scores.map((e) => ({ address: e.address, name: displayName(e.address), score: e.score, standIn: false }));
+    const real = s.scores.map((e) => ({ address: e.address, name: "", score: e.score, standIn: false }));
     const taken = new Set(real.map((e) => e.address));
     const standIns = (FAKE_LEADERBOARD as FakeEntry[]).filter((e) => !e.address || !taken.has(e.address)).map((e) => ({ ...e, standIn: true }));
     const byScore = (a: { score: number }, b: { score: number }) => b.score - a.score;
     const rows = [...real, ...standIns].sort(byScore).slice(0, 10).map((e, i) =>
-      `<tr class="${e.address === me ? "me" : ""} ${e.standIn ? "stand-in" : ""}"><td>${i + 1}.</td><td>${e.address ? avatar(e.address) + explorerLink(e.address, esc(e.name)) : esc(e.name)}</td><td>${e.score}</td></tr>`).join("");
+      `<tr class="${e.address === me ? "me" : ""} ${e.standIn ? "stand-in" : ""}"><td>${i + 1}.</td><td>${e.address ? avatar(e.address) + explorerLink(e.address, e.standIn ? esc(e.name) : displayName(e.address)) : esc(e.name)}</td><td>${e.score}</td></tr>`).join("");
     const allTime = s.allTime.slice(0, 10).map((e, i) =>
       `<tr class="${e.address === me ? "me" : ""}"><td>${i + 1}.</td><td>${avatar(e.address)}${explorerLink(e.address)}</td><td>${e.score}</td></tr>`).join("");
     const champs = (s.storage?.champions ?? []).slice(0, 10).map((c) =>
@@ -214,7 +230,8 @@ export class Panel {
   }
 
   /** The Advent calendar: shown from 1 December until the end of the month. */
-  private advent(s: PanelState, me: string | null, hasTicket: boolean, over: boolean): string {
+  /** `submittable`: the pending game counts for this round (its seed, started before the deadline, grace not over). */
+  private advent(s: PanelState, me: string | null, hasTicket: boolean, submittable: boolean): string {
     const st = s.storage!;
     // ?preview=advent shows the calendar as if today were 1 December (claims still follow the chain clock).
     const preview = new URLSearchParams(location.search).get("preview") === "advent";
@@ -230,23 +247,21 @@ export class Panel {
       return `<figure class="door ${state}" title="${day + 1} December${owned(day) ? " · yours" : state === "today" ? " · today" : ""}">
         <img src="${adventImageUrl(day, import.meta.env.BASE_URL + "badges/")}" alt="Door ${day + 1}" loading="lazy"><figcaption>${day + 1}</figcaption></figure>`;
     }).join("");
-    const seeded = s.pendingGame !== null && s.prescribedSeed !== null && s.pendingGame.seed === s.prescribedSeed;
-    const canClaim = !preview && me && hasTicket && !over && today !== null && !claimedToday && s.pendingScore !== null && s.pendingScore > ADVENT_THRESHOLD && seeded;
-    // Today's door seed already counted for the leaderboard in an earlier round: main.ts prescribes the round seed instead.
-    const doorRound = s.badges?.doorRound ?? null;
-    const doorSpent = doorRound !== null && doorRound !== st.round;
+    // The pending game opens the door of the day its seed was issued (a game that ran past midnight opens yesterday's).
+    const started = s.pendingGame?.ticket?.started;
+    const door = started === undefined ? null : adventDay(started * 1000, st.adventStart);
+    const canClaim = !preview && me && hasTicket && submittable && door !== null && !owned(door) && s.pendingScore !== null && s.pendingScore > ADVENT_THRESHOLD;
     const caption = preview
       ? "Preview: this is how the calendar will look from 1 December."
       : today === null
       ? "The calendar has closed for this year."
       : !me ? `Ticket holders who score over ${ADVENT_THRESHOLD} on a December day open that day's door.`
+      : canClaim ? `<span>Scored ${s.pendingScore}: door ${door + 1} is open</span>`
       : claimedToday ? `Door ${today + 1} is claimed. Come back tomorrow.`
       : !hasTicket ? `Buy a ticket and score over ${ADVENT_THRESHOLD} today to open door ${today + 1}.`
-      : canClaim ? `<span>Scored ${s.pendingScore}: door ${today + 1} is open</span>`
-      : doorSpent ? `Today's door game already counted in round ${doorRound}. Games today count for round ${st.round}'s leaderboard, not door ${today + 1}.`
       : `Score over ${ADVENT_THRESHOLD} today to open door ${today + 1}.`;
     return `<section><h2>Advent calendar</h2><div class="advent">${doors}</div>
-      <div class="row"><span class="muted">${caption}</span>${canClaim ? `<button data-action="claimAdvent" ${s.busy ? "disabled" : ""}>Claim door ${today! + 1}</button>` : ""}</div></section>`;
+      <div class="row"><span class="muted">${caption}</span>${canClaim ? `<button data-action="claimAdvent" ${s.busy ? "disabled" : ""}>Claim door ${door + 1}</button>` : ""}</div></section>`;
   }
 
   private badges(s: PanelState, me: string | null): string {

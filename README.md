@@ -56,12 +56,11 @@ The game also awards an extra life every 5,000 points.
 
 A game that starts without a ticket shows FREE PLAY for its first seconds, so nobody plays a
 whole game expecting it to count. Only implicit accounts (tz addresses) can hold tickets.
-Ticket holders' games are seeded by the chain (one seed per round, or per day in December), so a
-recording cannot be re-attested under another seed or kept for a later round.
-A game that spans midnight in December still counts, for the day it was seeded for, if it is
-submitted within half an hour.
-A December recording counts for the leaderboard in the round it was first scored in, and a door,
-once claimed, stays claimed even if the token is given away.
+Ticket holders' games are seeded by the verifier: a new, unpredictable seed at most every five
+minutes, and a game cannot be submitted sooner after its seed was issued than it takes to play, so
+nobody can prepare a recording in advance. A game started before a round's deadline can still be
+submitted for 10 minutes after it (no tickets are sold meanwhile). In December a game opens the door
+of the day it started, and a door, once claimed, stays claimed even if the token is given away.
 ## Score verification
 
 The browser never reports a bare score. The game simulation is deterministic given its seed
