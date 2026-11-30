@@ -256,7 +256,10 @@ export class Panel {
     // The pending game opens the door of the day its seed was issued (a game that ran past midnight opens yesterday's).
     const started = s.pendingGame?.ticket?.started;
     const door = started === undefined ? null : adventDay(started * 1000, st.adventStart);
-    const canClaim = !preview && me && hasTicket && submittable && door !== null && !owned(door) && s.pendingScore !== null && s.pendingScore > ADVENT_THRESHOLD;
+    // Claimability goes by the contract alone: today's door by its claim record; yesterday's (a game that ran past
+    // midnight) is offered and the contract refuses it if already claimed. TzKT's token list could be wrong.
+    const claimed = door === today ? claimedToday : false;
+    const canClaim = !preview && me && hasTicket && submittable && door !== null && !claimed && s.pendingScore !== null && s.pendingScore > ADVENT_THRESHOLD;
     const caption = preview
       ? "Preview: this is how the calendar will look from 1 December."
       : today === null

@@ -4,8 +4,8 @@
   "networks": [
     {
       "name": "mainnet", "chain": "mainnet", "layer": "l1", "label": "Mainnet", "path": "/mainnet",
-      "chainId": "NetXdQprcVkpaWU", "rpcUrl": "https://rpc.tzkt.io/mainnet", "contractAddress": "",
-      "rpcFallbacks": ["https://rpc.tzbeta.net"],
+      "chainId": "NetXdQprcVkpaWU", "rpcUrl": "https://rpc.tzbeta.net", "contractAddress": "",
+      "rpcFallbacks": ["https://rpc.tzkt.io/mainnet"],
       "tzktApi": "https://api.tzkt.io", "explorer": "https://tzkt.io"
     },
     {

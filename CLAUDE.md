@@ -23,6 +23,7 @@ npm run contract:deploy     # ADMIN=<alias> VERIFIER=edpk… [ENDPOINT=…] [WAI
 npm run contract:deploy-network -- <name>   # originate on one networks.json entry via octez.js (funding check; writes the KT1 back)
 node contract/scripts/originate.ts --rpc <url> --verifier <pk>   # the origination itself, protocol-agnostic (octez-client only lends the admin key)
 node contract/scripts/storage.ts --admin tz1… --verifier edpk…   # print the initial storage literal (used by both scripts)
+node contract/scripts/check-deployed.ts --rpc <url> --chain-id Net… --contract KT1… --admin tz1… --verifier <key>   # is the contract there ours? (deploy-network runs it on the entry's first rpcFallbacks node before writing the KT1)
 npm run verifier:keygen     # a verifier key pair; the edpk goes to the contract, the edsk to the verifier's environment
 VERIFIER_SECRET_KEY=edsk… npm run verifier   # the score verifier on http://localhost:8787 (VITE_VERIFIER_URL in .env)
 npm run verifier:bundle     # rolldown bundle of the Lambda handler into verifier/dist/lambda.mjs

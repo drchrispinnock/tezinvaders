@@ -3,7 +3,8 @@
 # Goes through contract/scripts/originate.ts (octez.js), so it works on networks whose protocol the
 # installed octez-client does not know (Quantumnet runs Alpha); octez-client only supplies the key.
 #   contract/scripts/deploy-network.sh <name>        e.g. ushuaianet, tezosx-shadownet
-# Env: ADMIN (octez-client alias, default tezinvaders-admin), VERIFIER (edpk; default from .env's
+# After originating it checks the contract on an independent node (contract/scripts/check-deployed.ts) before
+# writing the address. Env: ADMIN (octez-client alias, default tezinvaders-admin), VERIFIER (edpk; default from .env's
 # VERIFIER_PUBLIC_KEY), ROUND_LENGTH as for deploy.sh. Refuses to run while the admin
 # has no tez on that network (fund it from the network's faucet first). Afterwards redeploy the
 # site (npm run deploy:aws) so the new address ships.
@@ -44,6 +45,13 @@ hash=$(echo "$out" | sed -n "s/^Operation hash is '\(o[1-9A-HJ-NP-Za-km-z]\{50\}
 kt=$(echo "$out" | sed -n "s/^New contract \(KT1[1-9A-HJ-NP-Za-km-z]\{33\}\) originated$/\1/p" | head -1)
 if [ -z "$kt" ]; then echo "$out" | tail -15 | printable; echo "origination failed" >&2; exit 1; fi
 echo "injected $hash"
+# Before the address goes anywhere, ask an independent node (the entry's first rpcFallbacks) whether the contract
+# there is ours: chain id, the pinned script, and the initial storage. Without a fallback, the same RPC is asked.
+CHECK_RPC=$(node -e 'const n = require(process.argv[1]).networks.find((x) => x.name === process.argv[2]); console.log((n.rpcFallbacks ?? [])[0] ?? "")' "$NETWORKS" "$NAME")
+[ -n "$CHECK_RPC" ] || { CHECK_RPC=$RPC; echo "note: $NAME lists no independent node (rpcFallbacks); checking against $RPC itself"; }
+if ! node "$HERE/check-deployed.ts" --rpc "$CHECK_RPC" --chain-id "$CHAIN_ID" --contract "$kt" --admin "$admin_addr" --verifier "$VERIFIER" 2>&1 | printable; then
+  echo "the deployed contract did not check out; networks.json left unchanged" >&2; exit 1
+fi
 node -e '
 const fs = require("fs"); const [file, name, kt] = process.argv.slice(1);
 if (!/^KT1[1-9A-HJ-NP-Za-km-z]{33}$/.test(kt)) { console.error("not a KT1 address"); process.exit(1); }
