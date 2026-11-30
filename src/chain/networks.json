@@ -15,14 +15,14 @@
     },
     {
       "name": "shadownet", "chain": "shadownet", "layer": "l1", "label": "Shadownet", "path": "/shadownet",
-      "chainId": "NetXsqzbfFenSTS", "rpcUrl": "https://rpc.shadownet.teztnets.com", "contractAddress": "KT1CTgCm6Swo3UYB6PUV6fgXZkUQUN2qfkq2",
+      "chainId": "NetXsqzbfFenSTS", "rpcUrl": "https://rpc.shadownet.teztnets.com", "contractAddress": "KT1RiBYvWzk98jQcVeireub4m8YNyRJyTgVd",
       "rpcFallbacks": ["https://rpc.tzkt.io/shadownet"],
       "tzktApi": "https://api.shadownet.tzkt.io", "explorer": "https://shadownet.tzkt.io",
       "faucet": "https://faucet.shadownet.teztnets.com"
     },
     {
       "name": "tezosx-shadownet", "chain": "shadownet", "layer": "l2", "label": "Tezos X Shadownet", "path": "/shadownet/tezosx",
-      "chainId": "NetXtLrzvQDobza", "rpcUrl": "https://michelson.etherlink.shadownet.octez.io", "contractAddress": "KT1MdzNJgM82kdCsUXoQihL9ACtGGc5KyFM5",
+      "chainId": "NetXtLrzvQDobza", "rpcUrl": "https://michelson.etherlink.shadownet.octez.io", "contractAddress": "KT1KNvfHQWMEEozEb9eNLCq6PTZ8LfgAz2KN",
       "tzktApi": "https://api.shadownet.etherlink.tzkt.io", "explorer": "https://shadownet.etherlink.tzkt.io"
     },
     {
@@ -35,7 +35,7 @@
     {
       "name": "quantumnet", "chain": "quantumnet", "layer": "l1", "label": "Quantumnet", "path": "/quantumnet",
       "connectType": "custom",
-      "chainId": "NetXhb8apwTcVhJ", "rpcUrl": "https://quantumnet.pqpark.dal.nomadic-labs.com/rpc", "contractAddress": "KT1V16erHAoYYXqAdhpr8G7HwKnvyjdnxepv",
+      "chainId": "NetXhb8apwTcVhJ", "rpcUrl": "https://quantumnet.pqpark.dal.nomadic-labs.com/rpc", "contractAddress": "KT1UqoRS8iGVre95vkjpiSBKraq1mTYMwiZD",
       "tzktApi": "https://quantumnet-tzkt.pqpark.dal.nomadic-labs.com", "explorer": "https://quantumnet-tzkt.pqpark.dal.nomadic-labs.com",
       "faucet": "https://quantumnet-faucet.pqpark.dal.nomadic-labs.com"
     }
