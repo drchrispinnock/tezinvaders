@@ -297,8 +297,8 @@ export class Renderer {
     ctx.fillText("FREE PLAY", WIDTH / 2, 394);
     ctx.fillStyle = "#e6e9f5";
     ctx.font = `9px ${FONT}`;
-    ctx.fillText("CONNECT A WALLET AND BUY A TICKET", WIDTH / 2, 416);
-    ctx.fillText("TO PLAY FOR THE PRIZE POOL", WIDTH / 2, 430);
+    ctx.fillText("CONNECT A WALLET AND JOIN THE ROUND", WIDTH / 2, 416);
+    ctx.fillText("TO PLAY FOR THE LEADERBOARD", WIDTH / 2, 430);
     ctx.restore();
   }
 

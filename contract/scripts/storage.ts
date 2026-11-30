@@ -1,8 +1,9 @@
 // Prints the initial storage literal for contract/tezinvaders.tz, including the TZIP-16
-// contract metadata and the TZIP-21 token metadata for the five badges, whose images are the
-// hosted SVGs (see export-badges.ts). Runs on plain Node (22.18+ strips the types itself):
+// contract metadata and the TZIP-21 token metadata for the five badges, the Round Champion token
+// and the Advent doors, whose images are the hosted SVGs (see export-badges.ts). Runs on plain
+// Node (22.18+ strips the types itself):
 //
-//   node contract/scripts/storage.ts --admin tz1… --verifier edpk… [--fee 1000000] [--round-length 86400] [--round-ends <unix seconds>]
+//   node contract/scripts/storage.ts --admin tz1… --verifier edpk… [--round-length 86400] [--round-ends <unix seconds>]
 //        [--advent-start <unix seconds, default 2026-12-01>] [--advent-token <first id, default 100>] [--image-base <https url/>]
 //
 // With --token-info <id> it instead prints just that badge's token_info literal, the argument
@@ -12,14 +13,13 @@
 // mockup chain's clock is stuck at the epoch.
 
 import { parseArgs } from "node:util";
-import { BADGES, BADGE_IMAGE_BASE, badgeDescription, badgeImageUrl, type Badge } from "../../src/chain/badges.ts";
+import { BADGES, BADGE_IMAGE_BASE, CHAMPION, badgeDescription, badgeImageUrl, type Badge } from "../../src/chain/badges.ts";
 import { ADVENT_DAYS, ADVENT_FIRST_TOKEN, ADVENT_START, adventDescription, adventImageUrl, adventName } from "../../src/chain/advent.ts";
 
 const { values } = parseArgs({
   options: {
     admin: { type: "string" },
     verifier: { type: "string" },
-    fee: { type: "string", default: "1000000" },
     "round-length": { type: "string", default: String(24 * 3600) },
     "round-ends": { type: "string" },
     "image-base": { type: "string", default: BADGE_IMAGE_BASE },
@@ -50,7 +50,7 @@ const adventInfo = (day: number): string => info(adventName(day), `TZIADV${Strin
 
 if (values["token-info"] !== undefined) {
   const id = Number(values["token-info"]);
-  const badge = BADGES.find((b) => b.id === id);
+  const badge = [...BADGES, CHAMPION].find((b) => b.id === id);
   const adventToken = Number(values["advent-token"]);
   if (badge) console.log(tokenInfo(badge));
   else if (id >= adventToken && id < adventToken + ADVENT_DAYS) console.log(adventInfo(id - adventToken));
@@ -59,7 +59,7 @@ if (values["token-info"] !== undefined) {
 }
 
 if (!values.admin || !values.verifier) {
-  console.error("usage: node contract/scripts/storage.ts --admin <tz1…> --verifier <edpk…> [--fee <mutez>] [--round-length <seconds>] [--round-ends <unix seconds>]");
+  console.error("usage: node contract/scripts/storage.ts --admin <tz1…> --verifier <edpk…> [--round-length <seconds>] [--round-ends <unix seconds>]");
   process.exit(2);
 }
 
@@ -71,22 +71,22 @@ if (!Number.isInteger(length) || length <= 0 || !Number.isInteger(ends)) {
 }
 
 const adventStart = Number(values["advent-start"]), adventToken = Number(values["advent-token"]);
-if (!Number.isInteger(adventStart) || !Number.isInteger(adventToken) || adventToken < BADGES.length) {
+if (!Number.isInteger(adventStart) || !Number.isInteger(adventToken) || adventToken <= CHAMPION.id) {
   console.error("advent start must be unix seconds and the first advent token id must be above the badge ids");
   process.exit(2);
 }
 const tokens = [
-  ...BADGES.map((b) => `Elt ${b.id} (Pair ${b.id} ${tokenInfo(b)})`),
+  ...[...BADGES, CHAMPION].map((b) => `Elt ${b.id} (Pair ${b.id} ${tokenInfo(b)})`),
   ...Array.from({ length: ADVENT_DAYS }, (_, day) => `Elt ${adventToken + day} (Pair ${adventToken + day} ${adventInfo(day)})`),
 ].join("; ");
 
 const content = JSON.stringify({
   name: "TezInvaders",
-  description: "Prize pool, high score table and achievement badges for the TezInvaders game.",
-  version: "1.0.0",
+  description: "Free-to-play rounds, high score table and collectible badges for the TezInvaders game.",
+  version: "2.0.0",
   interfaces: ["TZIP-012", "TZIP-016", "TZIP-021"],
 });
 const metadata = bytesMap([["", "tezos-storage:content"], ["content", content]]);
 
-// admin fee round pool round_ends round_length advent verifier leader scores champions best advent_days ledger operators token_metadata metadata
-console.log(`Pair "${values.admin}" ${values.fee} 1 0 ${ends} ${length} (Pair ${adventStart} ${adventToken}) "${values.verifier}" None {} {} {} {} {} {} { ${tokens} } ${metadata}`);
+// admin pending_admin round paused round_ends round_length advent verifier leader scores champions best advent_days ledger operators token_metadata metadata
+console.log(`Pair "${values.admin}" None 1 False ${ends} ${length} (Pair ${adventStart} ${adventToken}) "${values.verifier}" None {} {} {} {} {} {} { ${tokens} } ${metadata}`);

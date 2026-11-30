@@ -5,9 +5,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 TezInvaders is a browser Space Invaders where the invaders are fiat currency symbols and the
-player's ship is a ꜩ. It is a Tezos dApp: players connect a wallet over Octez Connect, pay an entry fee into
-a prize pool held by a Michelson contract, submit their score on-chain, and the admin pays the
-pool out to the round's top scorer. Frontend is Vite + vanilla TypeScript + Canvas 2D (no
+player's ship is a ꜩ. It is a free-to-play Tezos dApp: players connect a wallet over Octez Connect,
+join a round held by a Michelson contract (no fee, no prize money), submit verified scores on-chain,
+and collect FA2 tokens: score badges, Advent doors, and a Round Champion token for each round won. Frontend is Vite + vanilla TypeScript + Canvas 2D (no
 framework). This directory is its own git repo nested inside the `~/tezos` workspace.
 
 ## Commands
@@ -19,7 +19,7 @@ npm run typecheck
 npm test                    # vitest, all tests (src/**/*.test.ts)
 npx vitest run src/game/sim.test.ts -t "reverses"   # single test by file and name pattern
 npm run contract:test       # contract/scripts/test-mockup.sh: originate + exercise the contract on an octez-client mockup chain
-npm run contract:deploy     # ADMIN=<alias> VERIFIER=edpk… [ENDPOINT=…] [WAIT=none on Tezos X] [FEE_MUTEZ=…] [ROUND_LENGTH=<s>, default 86400]
+npm run contract:deploy     # ADMIN=<alias> VERIFIER=edpk… [ENDPOINT=…] [WAIT=none on Tezos X] [ROUND_LENGTH=<s>, default 86400]
 npm run contract:deploy-network -- <name>   # originate on one networks.json entry via octez.js (funding check; writes the KT1 back)
 node contract/scripts/originate.ts --rpc <url> --verifier <pk>   # the origination itself, protocol-agnostic (octez-client only lends the admin key)
 node contract/scripts/storage.ts --admin tz1… --verifier edpk…   # print the initial storage literal (used by both scripts)
@@ -164,7 +164,7 @@ which are per-cell bitmaps eroded by `eraseBlob`.
   `wallet.at` goes through `checkPinned()` (`pin.ts`): the node's script and entrypoint types must
   hash to `SCRIPT_HASH` / `ENTRYPOINTS_HASH`, or the call fails with `CONTRACT_MISMATCH`, so a lying
   node cannot swap the types octez.js decodes storage and encodes calls with (`pin.test.ts`
-  recomputes both from `contract/tezinvaders.tz`). `buyTicket`, `submitScore(score, expires, proof)`, `endRound`,
+  recomputes both from `contract/tezinvaders.tz`). `joinRound`, `submitScore(score, expires, started, proof)`, `claimAdvent`, `endRound`, `setPaused`,
   `setRoundLength` wrap the entrypoints via `methodsObject` and wait for 1 confirmation. The
   round's table itself comes from TzKT (`readLeaderboard()` in `tzkt.ts`, which fetches the
   scores big map's keys and sorts them here, TzKT cannot sort by value); `main.ts` merges the
@@ -177,7 +177,8 @@ which are per-cell bitmaps eroded by `eraseBlob`.
   everyone on the boards plus the player, and re-renders when a new alias arrives.
 - `verifier.ts` — `requestAttestation()` asks the score verifier for a signed attestation of
   a recorded game (see Score verification below).
-- `badges.ts` — the five badges (id, slug, name, threshold, sprite) and `badgeSvg()` /
+- `badges.ts` — the five badges (id, slug, name, threshold, sprite), `CHAMPION` (token 5, the
+  Round Champion: the player's cannon in gold with the ꜩ, minted to each round's winner) and `badgeSvg()` /
   `badgeDataUri()`, which render the game's own bitmaps to SVG. The panel draws those data
   URIs locally, so it needs no token-metadata reads. The on-chain token metadata instead
   points at hosted copies, `BADGE_IMAGE_BASE` + `<slug>.svg`: the files
@@ -196,21 +197,23 @@ address, with the account's TzKT avatar (services.tzkt.io/v1/avatars, logo or id
 boards, as a link to the account on the network's TzKT explorer (`explorer` in
 `config.ts`) opening in a new tab, with the full address in the tooltip. The leaderboard merges the round's on-chain scores with the
 stand-in entries in `src/data/leaderboard.json` (`[{ "address"?, "name", "score" }]`,
-converted from `InitialLeaderboard.md` beside it) into one table ranked by score; stand-in rows are dimmed (`tr.stand-in`) and a stand-in is dropped once its address holds a real
-ticket. Edit that file to change the list (`resolveJsonModule` is on for the import). Inputs carry `data-field` and their
+converted from `InitialLeaderboard.md` beside it) into one table ranked by score; stand-in rows are dimmed (`tr.stand-in`) and a stand-in is dropped once its address has joined the round. Edit that file to change the list (`resolveJsonModule` is on for the import). Inputs carry `data-field` and their
 typed values survive re-renders in `Panel.drafts` (the admin's round-length box). The round
-deadline is shown as "ends in …" and refreshes with the 20 s storage poll; once passed, Buy
-ticket and Submit score are disabled and everyone sees the End round button. In dev builds `window.__game` exposes the `Game` for the headless probes. `main.ts` owns the single `PanelState`,
+deadline is shown as "ends in …" and refreshes with the 20 s storage poll; once passed, Join
+round is disabled until the round settles, Submit score only takes games started before the
+deadline (for the 10-minute grace), and after the grace everyone sees the End round button. The
+admin also gets a Pause / Resume button, and a paused contract shows a banner. In dev builds `window.__game` exposes the `Game` for the headless probes. `main.ts` owns the single `PanelState`,
 wires game events to it (a `gameover` event sets `pendingScore`, shown as a "Submit score"
 button only if the player holds a ticket and beat their on-chain best), polls storage every
 20 s, and routes every wallet call through `run()` so busy/status/error handling is uniform.
 `game.staked` only reflects whether the connected address holds a ticket this round; without one
-the HUD says FREE PLAY and the prize-pool section tells the player to connect and buy a ticket.
+the HUD says FREE PLAY and the round section tells the player to connect and join (free).
 
 ### Contract: `contract/tezinvaders.tz`
 
 Hand-written Michelson (no LIGO/SmartPy toolchain assumed). Storage is a right comb accessed
-with `GET n`/`UPDATE n`: 1 admin, 3 entry_fee, 5 round, 7 pool, 9 round_ends (timestamp),
+with `GET n`/`UPDATE n`: 1 admin, 3 pending_admin (`option address`, a proposed successor), 5 round,
+7 paused (`bool`, the emergency stop), 9 round_ends (timestamp),
 11 round_length (int seconds), 13 advent (`pair timestamp nat`: calendar start and first door
 token id), 15 verifier (`key`, signs score attestations), 17 leader (`option (pair address
 nat)`, this round's top scorer; None until someone scores above 0), 19 scores (`big_map address nat`, this round's best per ticket
@@ -222,12 +225,12 @@ number of players; the frontend reads the table from TzKT (`readLeaderboard()`) 
 contract never iterates it: the leader is tracked on every submit. `champions` comes from TzKT too
 (`readChampions()`, newest key first).
 
-Entrypoints: `play` (pay exactly `entry_fee`; every other entrypoint refuses attached tez with
-`NO_TEZ_ACCEPTED`, so nothing can become unaccounted surplus; implicit accounts only, `SENDER = SOURCE`, since a
-contract that refuses tez as the leader would make every settlement revert and trap the pool;
-inserts the sender with score 0, which is not a lead; refused with `ROUND_SETTLING` during the grace
+The contract never holds or moves tez: every entrypoint refuses attached tez (`NO_TEZ_ACCEPTED`).
+Entrypoints: `play` (join the round for free; implicit accounts only, `SENDER = SOURCE`, so a
+contract cannot relay games for many players; `PAUSED` while paused; inserts the sender with score
+0, which is not a lead; refused with `ROUND_SETTLING` during the grace
 (600 s) after `round_ends`; after that it first runs the settlement below, so the ticket opens the next
-round), `submit_score` (`((score, expires), (started, proof))`; ticket holders only; `proof` must be
+round), `submit_score` (`((score, expires), (started, proof))`; ticket holders only, `PAUSED` while paused; `proof` must be
 the verifier's signature over `PACK (pair (pair chain_id self_address) (pair (pair sender score)
 (pair expires (pair round started))))` with the contract's own round number, `NOW <= expires`,
 `started < round_ends` and `NOW < round_ends + 600` (`ROUND_OVER`): `started` is when the verifier
@@ -238,23 +241,25 @@ derive seeds: the verifier issues them (see Score verification) and vouches for 
 max; takes the lead when strictly higher than the
 leader's score, so ties keep the earlier leader; when the player's all-time `best` rises it
 mints every badge whose threshold lies in (old best, new score]), `end_round` (admin at any
-time, anyone once `NOW >= round_ends + 600`; runs the settlement: pays the full pool to the leader and
-archives them to `champions`, or with no leader (nobody scored above 0) keeps the pool for the next
-round and archives nothing; resets leader and scores (a fresh `EMPTY_BIG_MAP`), increments
+time, anyone once `NOW >= round_ends + 600`; runs the settlement: archives the leader to
+`champions` and mints them one Round Champion token (FA2 id 5), or with no leader (nobody scored
+above 0) archives nothing; works while paused; resets leader and scores (a fresh `EMPTY_BIG_MAP`), increments
 `round`, sets `round_ends = NOW + round_length`; works on an empty round). The settlement is
 one `LAMBDA` pushed at the top of `code` and kept at the bottom of the stack (its storage type
 is spelt out, so it must follow any storage change); `play` and `end_round` `EXEC` it.
-`set_entry_fee` (admin), `set_round_length` (admin; positive seconds; also reschedules the
+`set_admin` (admin; `Some address` proposes a successor, `None` withdraws), `accept_admin` (the
+proposed address takes over; else `NOT_PENDING_ADMIN`), `set_paused` (admin; the emergency stop for
+`play`, `submit_score` and `claim_advent`), `set_round_length` (admin; positive seconds; also reschedules the
 current round to `NOW + length`), `set_verifier` (admin; rotates the attestation key), `claim_advent` and `set_advent` (see
 Advent calendar below),
 `set_token_metadata` (admin; replaces one token's `token_info` map), and the TZIP-12 trio
 `transfer` / `balance_of` / `update_operators` over the badge tokens. Badges are
 semi-fungible: token ids 0–4 (dollar 1000, euro 3000, pound 5000, yen 8000, mothership
 12000), minted at most once per player per id, freely transferable. Failures use string
-`FAILWITH`s (`BAD_FEE`, `NO_TICKET`, `NOT_ADMIN`, `NO_TEZ_ACCEPTED`, `ROUND_OVER`,
+`FAILWITH`s (`PAUSED`, `NOT_PENDING_ADMIN`, `NO_TICKET`, `NOT_ADMIN`, `NO_TEZ_ACCEPTED`, `ROUND_OVER`,
 `ROUND_RUNNING`, `ROUND_SETTLING`, `BAD_LENGTH`, `BAD_PROOF`, `PROOF_EXPIRED`,
 `IMPLICIT_ONLY`, `ADVENT_TOKENS`,
-`ADVENT_*`, `UNPAYABLE_*`, `FA2_*`);
+`ADVENT_*`, `FA2_*`);
 `main.ts` extracts these from octez.js errors.
 
 Michelson layout gotcha: the octez parser rejects a multi-line sequence whose elements start at
@@ -379,9 +384,9 @@ characters, so a borrowed TzKT name cannot pass for another account.
   `GET /key` lists the public keys; CloudWatch log group `/aws/lambda/tezinvaders-verifier`
   records each request's outcome. Redeploy it with `deploy/verifier-deploy.sh` whenever the
   simulation or verifier code changes.
-- Payout backstop: `deploy/end-rounds.sh` under launchd on the admin's Mac (install steps in
-  `deploy/com.tezinvaders.end-rounds.plist`); rounds also settle on the first ticket after the
-  deadline.
+- Round backstop: `deploy/end-rounds.sh` under launchd on the admin's Mac (install steps in
+  `deploy/com.tezinvaders.end-rounds.plist`); rounds also settle when the first player joins after
+  the deadline and grace.
 
 ## Known prototype limitations
 
@@ -389,19 +394,19 @@ characters, so a borrowed TzKT name cannot pass for another account.
   score in the simulation. The verifier is a trusted service: whoever holds its key can sign any
   score or issue any seed (rotate with `set_verifier`). Residual risks are tracked privately, in
   `private/` (git-ignored), not in this file.
-- Rounds settle lazily: the first ticket after the deadline pays out the old round. The backstop
+- Rounds settle lazily: the first player to join after the deadline and grace closes the old round. The backstop
   calls `end_round` through octez.js (`contract/scripts/call.ts`), because octez-client cannot
   speak to Quantumnet's protocol; `round-ends.ts` reads the deadline from the RPC storage JSON,
   which may arrive as a nested or a flat comb. A round
   nobody follows waits for `end_round`; the panel shows everyone the button and
   `deploy/end-rounds.sh` (hourly launchd job on the admin's Mac, plist in `deploy/`, signing with
-  the non-admin key `tezinvaders-backstop` so a lying RPC cannot get an early payout through; the user
+  the non-admin key `tezinvaders-backstop` so a lying RPC cannot get a round ended early; the user
   installs it, check `~/Library/LaunchAgents` to see whether they have) calls it for every
   contract in `networks.json`.
 - Badge pictures are hosted with the site at tezinvaders.xyz, not on chain; if the site moves
   the admin repoints the tokens with `set_token_metadata` (literal from
   `storage.ts --token-info <id> --image-base <new base>`).
-- Winner takes the whole pool; no split, no rake.
+- Free to play: joining costs only the network fee, so nothing makes a second account expensive.
 - The verifier replays the game with the simulation it was bundled with, so a change to
   `src/game/sim.ts` (or sprites, which it imports) must be deployed to the Lambda
   (`deploy/verifier-deploy.sh`) together with the site, or every submission fails with

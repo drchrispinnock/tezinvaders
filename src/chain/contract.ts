@@ -1,7 +1,7 @@
 import { UnitValue, type BigMapAbstraction, type TezosToolkit } from "@tezos-x/octez.js";
 import type BigNumber from "bignumber.js";
 import { adventDay } from "./advent";
-import { BADGES } from "./badges";
+import { BADGES, CHAMPION } from "./badges";
 import { config, isImplicitAddress } from "./config";
 import { checkPinned } from "./pin";
 
@@ -10,9 +10,9 @@ export interface Champion { round: number; player: string; score: number }
 
 export interface GameStorage {
   admin: string;
-  entryFee: number;
   round: number;
-  pool: number;
+  /** The admin's emergency stop: joining, submitting and claiming are refused while it is on. */
+  paused: boolean;
   /** When the current round ends (ms since epoch): games started from then on do not count. Scores of earlier games are accepted for ROUND_GRACE_S more; then anyone can pay it out. */
   roundEnds: number;
   /** Seconds each new round runs for. */
@@ -33,6 +33,8 @@ export interface PlayerState {
   best: number;
   owned: ReadonlySet<number>;
   ticket: number | null;
+  /** Round Champion tokens held: one per round won (unless given away). */
+  champion: number;
   /** Whether today's Advent door is claimed, from the contract's own record (survives giving the token away). */
   doorClaimed: boolean;
 }
@@ -54,9 +56,8 @@ export function decodeLeader(raw: RawLeader | null | undefined): ScoreEntry | nu
 
 interface RawStorage {
   admin: string;
-  entry_fee: BigNumber;
   round: BigNumber;
-  pool: BigNumber;
+  paused: boolean;
   round_ends: string;
   round_length: BigNumber;
   advent: { start: string; first_token: BigNumber };
@@ -78,22 +79,21 @@ async function rawStorage(tezos: TezosToolkit): Promise<RawStorage> {
 
 /**
  * Seconds after the deadline during which the contract still takes scores of games started before it, sells no
- * tickets and lets only the admin end the round (GRACE in contract/tezinvaders.tz), so a burst of traffic at the
+ * new tickets and lets only the admin end the round (GRACE in contract/tezinvaders.tz), so a burst of traffic at the
  * deadline cannot shut out a game that was finished in time.
  */
 export const ROUND_GRACE_S = 600;
 /** The deadline has passed: no new game counts for this round. */
 export const roundOver = (s: GameStorage, now = Date.now()): boolean => now >= s.roundEnds;
-/** The grace has passed too: anyone may end the round, and the next ticket settles it. */
+/** The grace has passed too: anyone may end the round, and the next player to join settles it. */
 export const roundSettleable = (s: GameStorage, now = Date.now()): boolean => now >= s.roundEnds + ROUND_GRACE_S * 1000;
 
 export async function readStorage(tezos: TezosToolkit): Promise<GameStorage> {
   const raw = await rawStorage(tezos);
   return {
     admin: raw.admin,
-    entryFee: raw.entry_fee.toNumber(),
     round: raw.round.toNumber(),
-    pool: raw.pool.toNumber(),
+    paused: raw.paused === true,
     roundEnds: Date.parse(raw.round_ends),
     roundLength: raw.round_length.toNumber(),
     verifier: raw.verifier,
@@ -109,15 +109,16 @@ export async function readPlayer(tezos: TezosToolkit, address: string): Promise<
   const raw = await rawStorage(tezos);
   const day = adventDay(Date.now(), Date.parse(raw.advent.start));
   const door = day === null ? null : raw.advent.first_token.toNumber() + day;
-  const [ticket, best, record, ...balances] = await Promise.all([
+  const [ticket, best, record, champion, ...balances] = await Promise.all([
     raw.scores.get<BigNumber>(address),
     raw.best.get<BigNumber>(address),
     door === null ? undefined : raw.advent_days.get<{ round: BigNumber; door: boolean }>({ player: address, token: door }),
+    raw.ledger.get<BigNumber>({ owner: address, token_id: CHAMPION.id }),
     ...BADGES.map((b) => raw.ledger.get<BigNumber>({ owner: address, token_id: b.id })),
   ]);
   const owned = new Set<number>();
   balances.forEach((bal, i) => { if (bal && bal.gt(0)) owned.add(BADGES[i]!.id); });
-  return { best: best?.toNumber() ?? 0, owned, ticket: ticket ? ticket.toNumber() : null, doorClaimed: record?.door === true };
+  return { best: best?.toNumber() ?? 0, owned, ticket: ticket ? ticket.toNumber() : null, champion: champion?.toNumber() ?? 0, doorClaimed: record?.door === true };
 }
 
 async function method(tezos: TezosToolkit, name: string) {
@@ -128,9 +129,9 @@ async function method(tezos: TezosToolkit, name: string) {
   return m;
 }
 
-/** Pay the entry fee for the current round. Resolves with the operation hash once included. */
-export async function buyTicket(tezos: TezosToolkit, entryFeeMutez: number): Promise<string> {
-  const op = await (await method(tezos, "play"))(UnitValue).send({ amount: entryFeeMutez, mutez: true });
+/** Join the current round (free; the network fee only). Resolves with the operation hash once included. */
+export async function joinRound(tezos: TezosToolkit): Promise<string> {
+  const op = await (await method(tezos, "play"))(UnitValue).send();
   await op.confirmation(1);
   return op.opHash;
 }
@@ -151,9 +152,16 @@ export async function claimAdvent(tezos: TezosToolkit, score: number, expires: n
   return op.opHash;
 }
 
-/** Pay out the pool to the round's top scorer and open the next round. Admin any time; anyone after the deadline. */
+/** Close the round (its top scorer gets a Round Champion token) and open the next. Admin any time; anyone after the deadline and grace. */
 export async function endRound(tezos: TezosToolkit): Promise<string> {
   const op = await (await method(tezos, "end_round"))(UnitValue).send();
+  await op.confirmation(1);
+  return op.opHash;
+}
+
+/** Admin only: the emergency stop for joining, submitting and claiming. */
+export async function setPaused(tezos: TezosToolkit, paused: boolean): Promise<string> {
+  const op = await (await method(tezos, "set_paused"))(paused).send();
   await op.confirmation(1);
   return op.opHash;
 }

@@ -1,6 +1,6 @@
 import "./polyfills";
 import { DEFAULT_NETWORK, NETWORKS, config, hasContract, networkFromPath, pathFor } from "./chain/config";
-import { buyTicket, claimAdvent, endRound, readPlayer, readStorage, setRoundLength, submitScore, type GameStorage } from "./chain/contract";
+import { claimAdvent, endRound, joinRound, readPlayer, readStorage, setPaused, setRoundLength, submitScore, type GameStorage } from "./chain/contract";
 import { mergeLeader, operationStatus, readAllTime, readChampions, readLeaderboard, readTokenIds, resolveAliases } from "./chain/tzkt";
 import { VerifierError, requestAttestation, requestChunk, requestGame, type GameTicket } from "./chain/verifier";
 import { ContractMismatch } from "./chain/pin";
@@ -162,7 +162,7 @@ async function run<T>(label: string, fn: () => Promise<T>): Promise<T | undefine
 /** A short, safe description of an error: the contract's FAILWITH code when there is one, else a fixed label (the raw text, which may come from a node or a wallet, goes to the console only). */
 function describe(err: unknown): string {
   const msg = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);
-  const m = /with: \{"string":"([A-Z_]+)"\}/.exec(msg) ?? /"(BAD_FEE|NO_TICKET|NOT_ADMIN|NO_TEZ_ACCEPTED|ROUND_OVER|ROUND_RUNNING|ROUND_SETTLING|BAD_LENGTH|BAD_PROOF|PROOF_EXPIRED|IMPLICIT_ONLY|ADVENT_\w+|UNPAYABLE_\w+|FA2_\w+)"/.exec(msg);
+  const m = /with: \{"string":"([A-Z_]+)"\}/.exec(msg) ?? /"(PAUSED|NOT_PENDING_ADMIN|NO_TICKET|NOT_ADMIN|NO_TEZ_ACCEPTED|ROUND_OVER|ROUND_RUNNING|ROUND_SETTLING|BAD_LENGTH|BAD_PROOF|PROOF_EXPIRED|IMPLICIT_ONLY|ADVENT_\w+|FA2_\w+)"/.exec(msg);
   if (m) return m[1]!;
   console.error(err);
   if (/pairing cancelled|aborted|rejected|cancel/i.test(msg)) return "cancelled in the wallet";
@@ -234,10 +234,8 @@ async function nameAddresses(): Promise<void> {
 const panel = new Panel(panelRoot, {
   connect: () => run("Connecting", async () => { state.address = await wallet.connect(); await loadStorage(); }),
   disconnect: () => run("Disconnecting", async () => { await wallet.disconnect(); state.address = null; }),
-  buyTicket: () => run("Buying ticket", async () => {
-    const fee = state.storage?.entryFee;
-    if (fee === undefined) throw new Error("storage not loaded");
-    const hash = await buyTicket(wallet.tezos, fee);
+  joinRound: () => run("Joining the round", async () => {
+    const hash = await joinRound(wallet.tezos);
     await loadStorage();
     return hash;
   }),
@@ -272,6 +270,7 @@ const panel = new Panel(panelRoot, {
     return hash;
   }),
   endRound: () => run("Ending round", async () => { const hash = await endRound(wallet.tezos); await loadStorage(); return hash; }),
+  setPaused: (paused) => run(paused ? "Pausing the game" : "Resuming the game", async () => { const hash = await setPaused(wallet.tezos, paused); await loadStorage(); return hash; }),
   setRoundLength: (seconds) => run(`Scheduling ${Math.round(seconds / 36) / 100}h rounds`, async () => {
     const hash = await setRoundLength(wallet.tezos, seconds);
     await loadStorage();

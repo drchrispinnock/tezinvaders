@@ -4,7 +4,7 @@
 # installed octez-client does not know (Quantumnet runs Alpha); octez-client only supplies the key.
 #   contract/scripts/deploy-network.sh <name>        e.g. ushuaianet, tezosx-shadownet
 # Env: ADMIN (octez-client alias, default tezinvaders-admin), VERIFIER (edpk; default from .env's
-# VERIFIER_PUBLIC_KEY), FEE_MUTEZ, ROUND_LENGTH as for deploy.sh. Refuses to run while the admin
+# VERIFIER_PUBLIC_KEY), ROUND_LENGTH as for deploy.sh. Refuses to run while the admin
 # has no tez on that network (fund it from the network's faucet first). Afterwards redeploy the
 # site (npm run deploy:aws) so the new address ships.
 set -euo pipefail
@@ -38,7 +38,7 @@ wait=""; [ "$LAYER" = l2 ] && wait="--no-wait"   # the Tezos X node never report
 # shellcheck disable=SC2086
 # Printable characters only: node error text may carry terminal escape sequences from the RPC.
 printable() { LC_ALL=C tr -cd '[:print:]\n'; }
-out=$(node "$HERE/originate.ts" --rpc "$RPC" --admin "$ADMIN" --verifier "$VERIFIER" --fee "${FEE_MUTEZ:-1000000}" --round-length "${ROUND_LENGTH:-86400}" $wait 2>&1) || { echo "$out" | grep -v "^\s*at " | tail -15 | printable; echo "origination failed" >&2; exit 1; }
+out=$(node "$HERE/originate.ts" --rpc "$RPC" --admin "$ADMIN" --verifier "$VERIFIER" --round-length "${ROUND_LENGTH:-86400}" $wait 2>&1) || { echo "$out" | grep -v "^\s*at " | tail -15 | printable; echo "origination failed" >&2; exit 1; }
 # originate.ts computes both from the signed operation; still accept nothing but one well-formed value each.
 hash=$(echo "$out" | sed -n "s/^Operation hash is '\(o[1-9A-HJ-NP-Za-km-z]\{50\}\)'$/\1/p" | head -1)
 kt=$(echo "$out" | sed -n "s/^New contract \(KT1[1-9A-HJ-NP-Za-km-z]\{33\}\) originated$/\1/p" | head -1)

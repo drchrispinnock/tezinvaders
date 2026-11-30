@@ -1,7 +1,7 @@
 {
   "name": "TezInvaders",
   "short_name": "TezInvaders",
-  "description": "Space Invaders where the invaders are fiat currencies, with a prize pool on Tezos.",
+  "description": "Space Invaders where the invaders are fiat currencies, with leaderboards and collectible badges on Tezos.",
   "start_url": "/shadownet",
   "display": "standalone",
   "orientation": "portrait",

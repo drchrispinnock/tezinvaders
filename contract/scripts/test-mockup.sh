@@ -24,9 +24,8 @@ expect_fail() { out="$(tc "${@:3}")"; if [[ "$out" == *"$2"* ]]; then ok "$1 (re
 storage()     { tc get contract storage for "${1:-tezinvaders}" | tr -s ' \n' ' '; }
 balance()     { tc get balance for "$1" | awk '{print $1}'; }
 # Big map ids are the last eight numbers of the storage: scores, champions, best, advent_days, ledger, operators,
-# token_metadata, metadata. The scores id follows the leader (None / Some …).
-bigmap_id()   { if [ "$1" = 1 ]; then storage "${2:-tezinvaders}" | sed -E 's/\(Some \(Pair "[^"]*" [0-9]+\)\)/None/' | awk '{for(i=1;i<=NF;i++) if($i=="None"){print $(i+1); exit}}';
-                else storage "${2:-tezinvaders}" | awk -v n="$1" '{print $(NF-8+n)}'; fi; }
+# token_metadata, metadata.
+bigmap_id()   { storage "${2:-tezinvaders}" | awk -v n="$1" '{print $(NF-8+n)}'; }
 # champions[$1] as `Pair "tz…" score`; empty when the round has no entry.
 champion()    { local h; h=$(tc hash data "$1" of type nat | awk '/^Script-expression-ID-Hash/{print $2}');
                 tc get element "$h" of big map "$(bigmap_id 2 "${2:-tezinvaders}")" | grep '^Pair' | tr -s ' \n' ' ' | sed 's/ $//'; }
@@ -50,7 +49,8 @@ claim_fail()  { local t; t=$(door_start); expect_fail "$1" "$2" transfer 0 from 
 # Balance of ($1 token $2) in the ledger; prints 0 when the key is absent.
 ledger()      { local h; h=$(tc hash data "Pair \"$1\" $2" of type 'pair address nat' | awk '/^Script-expression-ID-Hash/{print $2}');
                 tc get element "$h" of big map "$(bigmap_id 5 "${3:-tezinvaders}")" | grep -o '^[0-9][0-9]*' || echo 0; }
-expect_bal()  { b=$(ledger "$2" "$3"); [ "$b" = "$4" ] && ok "$1 (balance $b)" || bad "$1" "expected $4, got '$b'"; }
+expect_bal()  { b=$(ledger "$2" "$3" "${5:-tezinvaders}"); [ "$b" = "$4" ] && ok "$1 (balance $b)" || bad "$1" "expected $4, got '$b'"; }
+CHAMP=5   # the Round Champion token
 
 ADMIN=bootstrap1; P1=bootstrap2; P2=bootstrap3; P3=bootstrap4
 admin_addr=$(tc show address $ADMIN | awk '/Hash/{print $2}')
@@ -66,18 +66,19 @@ VPK=$VERIFIER_PUBLIC_KEY
 echo "typecheck"
 expect_ok "contract typechecks" typecheck script "$CONTRACT"
 
-echo "originate (fee 1 tez, round 1, deadline far away)"
-init=$(node "$HERE/storage.ts" --admin "$admin_addr" --verifier "$VPK" --fee 1000000 --round-length $WEEK --round-ends $FAR --advent-start 0 --advent-token 100)
+echo "originate (free to play, round 1, deadline far away)"
+init=$(node "$HERE/storage.ts" --admin "$admin_addr" --verifier "$VPK" --round-length $WEEK --round-ends $FAR --advent-start 0 --advent-token 100)
 expect_ok "origination" originate contract tezinvaders transferring 0 from $ADMIN \
   running "$CONTRACT" --init "$init" --burn-cap 20 --force
 
 echo "play"
-expect_fail "wrong fee" BAD_FEE transfer 0.5 from $P1 to tezinvaders --entrypoint play --burn-cap 1
-expect_ok   "P1 buys ticket" transfer 1 from $P1 to tezinvaders --entrypoint play --burn-cap 1
-expect_ok   "P2 buys ticket" transfer 1 from $P2 to tezinvaders --entrypoint play --burn-cap 1
-s=$(storage); echo "$s" | grep -q '2000000' && ok "pool is 2 tez" || bad "pool is 2 tez" "$s"
+expect_fail "joining takes no tez" NO_TEZ_ACCEPTED transfer 1 from $P1 to tezinvaders --entrypoint play --burn-cap 1
+expect_ok   "P1 joins" transfer 0 from $P1 to tezinvaders --entrypoint play --burn-cap 1
+expect_ok   "P2 joins" transfer 0 from $P2 to tezinvaders --entrypoint play --burn-cap 1
+expect_ok   "joining twice is harmless" transfer 0 from $P2 to tezinvaders --entrypoint play --burn-cap 1
+[ "$(balance tezinvaders)" = 0 ] && ok "the contract holds no tez" || bad "contract balance" "$(balance tezinvaders)"
 expect_ok   "proxy contract originates" originate contract proxy transferring 0 from $ADMIN running "$HERE/proxy.tz" --init "\"$(kt)\"" --burn-cap 1 --force
-expect_fail "a contract cannot buy a ticket" IMPLICIT_ONLY transfer 1 from $P3 to proxy --burn-cap 1
+expect_fail "a contract cannot join" IMPLICIT_ONLY transfer 0 from $P3 to proxy --burn-cap 1
 
 echo "submit_score"
 submit_fail "no ticket"    NO_TICKET       $P3 "$p3_addr" 999
@@ -150,18 +151,15 @@ claim_fail "P1 cannot claim door 1 again after giving it away" ADVENT_CLAIMED $P
 
 echo "end_round"
 expect_fail "non-admin cannot end a running round" ROUND_RUNNING transfer 0 from $P1 to tezinvaders --entrypoint end_round --burn-cap 1
-expect_fail "non-admin cannot set fee"   NOT_ADMIN transfer 0 from $P1 to tezinvaders --entrypoint set_entry_fee --arg 5 --burn-cap 1
-before=$(balance $P1)
 expect_ok "admin ends round" transfer 0 from $ADMIN to tezinvaders --entrypoint end_round --burn-cap 1
-after=$(balance $P1)
-awk -v a="$after" -v b="$before" 'BEGIN{exit !(a-b > 1.99 && a-b < 2.01)}' \
-  && ok "P1 received the 2 tez pool ($before -> $after)" || bad "P1 payout" "before=$before after=$after"
+expect_bal "P1, the leader, holds a Round Champion token" "$p1_addr" $CHAMP 1
+expect_bal "P2 does not" "$p2_addr" $CHAMP 0
 s=$(storage)
 [ "$(champion 1)" = "Pair \"$p1_addr\" 12000" ] && ok "champions[1] = P1 / 12000" || bad "champions" "$(champion 1)"
-echo "$s" | grep -q "Pair \"$admin_addr\" 1000000 2 0 \"[0-9T:Z-]*\" $WEEK (Pair \"[0-9T:Z-]*\" 100) \"$VPK\" None [0-9]* [0-9]* " && ok "round 2, pool 0, leaderboard cleared, new deadline" || bad "reset" "$s"
+echo "$s" | grep -q "Pair \"$admin_addr\" None 2 False \"[0-9T:Z-]*\" $WEEK (Pair \"[0-9T:Z-]*\" 100) \"$VPK\" None [0-9]* [0-9]* " && ok "round 2, leaderboard cleared, new deadline" || bad "reset" "$s"
 
 echo "round 2: badges are once per player"
-expect_ok  "P2 buys a ticket again" transfer 1 from $P2 to tezinvaders --entrypoint play --burn-cap 1
+expect_ok  "P2 joins again" transfer 0 from $P2 to tezinvaders --entrypoint play --burn-cap 1
 submit_ok  "P2 scores 1500 (below its all-time 5000)" $P2 "$p2_addr" 1500
 expect_bal "P2 still holds one dollar badge" "$p2_addr" 0 1
 submit_ok  "P2 scores 8000 (new all-time best)" $P2 "$p2_addr" 8000
@@ -171,11 +169,10 @@ expect_bal "P2 did not get a second euro badge" "$p2_addr" 1 1
 echo "round housekeeping"
 expect_fail "tez attached to update_operators is refused" NO_TEZ_ACCEPTED transfer 1 from $P3 to tezinvaders --entrypoint update_operators --arg "{}" --burn-cap 1
 expect_fail "tez attached to end_round is refused" NO_TEZ_ACCEPTED transfer 1 from $ADMIN to tezinvaders --entrypoint end_round --burn-cap 1
-expect_ok   "admin sets fee to 0.25 tez" transfer 0 from $ADMIN to tezinvaders --entrypoint set_entry_fee --arg 250000 --burn-cap 1
 expect_fail "non-admin cannot set round length" NOT_ADMIN transfer 0 from $P1 to tezinvaders --entrypoint set_round_length --arg 3600 --burn-cap 1
 expect_fail "round length must be positive" BAD_LENGTH transfer 0 from $ADMIN to tezinvaders --entrypoint set_round_length --arg 0 --burn-cap 1
 expect_ok   "admin sets round length to 1 hour" transfer 0 from $ADMIN to tezinvaders --entrypoint set_round_length --arg 3600 --burn-cap 1
-s=$(storage); echo "$s" | grep -q "250000 2 1000000 \"1970-01-01T01:00:01Z\" 3600" && ok "deadline moved to now + 1h, pool kept" || bad "set_round_length" "$s"
+s=$(storage); echo "$s" | grep -q " None 2 False \"1970-01-01T01:00:01Z\" 3600" && ok "deadline moved to now + 1h" || bad "set_round_length" "$s"
 expect_fail "non-admin cannot rotate the verifier" NOT_ADMIN transfer 0 from $P1 to tezinvaders --entrypoint set_verifier --arg "\"$VPK\"" --burn-cap 1
 OLD_SK=$VERIFIER_SECRET_KEY; OLD_PK=$VPK
 eval "$(node "$HERE/../../verifier/keygen.ts" --env)"; VPK=$VERIFIER_PUBLIC_KEY; NEW_SK=$VERIFIER_SECRET_KEY
@@ -186,7 +183,32 @@ VERIFIER_SECRET_KEY=$OLD_SK
 expect_fail "old key's proof no longer works" BAD_PROOF transfer 0 from $P2 to tezinvaders --entrypoint submit_score --arg "Pair (Pair 8200 $FAR) (Pair $STARTED \"$(proof "$p2_addr" 8200 $FAR)\")" --burn-cap 1
 VERIFIER_SECRET_KEY=$NEW_SK
 expect_ok   "admin can still end the round early" transfer 0 from $ADMIN to tezinvaders --entrypoint end_round --burn-cap 1
-s=$(storage); echo "$s" | grep -q "250000 3 0" && ok "round 3 with new fee" || bad "round 3" "$s"
+s=$(storage); echo "$s" | grep -q " None 3 False " && ok "round 3" || bad "round 3" "$s"
+expect_bal "P2 won round 2: a Round Champion token" "$p2_addr" $CHAMP 1
+
+echo "pause"
+expect_fail "non-admin cannot pause" NOT_ADMIN transfer 0 from $P1 to tezinvaders --entrypoint set_paused --arg True --burn-cap 1
+expect_ok   "admin pauses" transfer 0 from $ADMIN to tezinvaders --entrypoint set_paused --arg True --burn-cap 1
+expect_fail "no joining while paused" PAUSED transfer 0 from $P1 to tezinvaders --entrypoint play --burn-cap 1
+submit_fail "no scores while paused" PAUSED $P2 "$p2_addr" 9000
+claim_fail  "no doors while paused" PAUSED $P2 "$p2_addr" 9000
+expect_ok   "admin resumes" transfer 0 from $ADMIN to tezinvaders --entrypoint set_paused --arg False --burn-cap 1
+expect_ok   "joining works again" transfer 0 from $P1 to tezinvaders --entrypoint play --burn-cap 1
+
+echo "admin handover"
+expect_fail "non-admin cannot propose an admin" NOT_ADMIN transfer 0 from $P1 to tezinvaders --entrypoint set_admin --arg "Some \"$p1_addr\"" --burn-cap 1
+expect_fail "nobody can accept without a proposal" NOT_PENDING_ADMIN transfer 0 from $P1 to tezinvaders --entrypoint accept_admin --burn-cap 1
+expect_ok   "admin proposes P3" transfer 0 from $ADMIN to tezinvaders --entrypoint set_admin --arg "Some \"$p3_addr\"" --burn-cap 1
+expect_fail "P1 cannot accept P3's proposal" NOT_PENDING_ADMIN transfer 0 from $P1 to tezinvaders --entrypoint accept_admin --burn-cap 1
+expect_ok   "the old admin is still in charge until then" transfer 0 from $ADMIN to tezinvaders --entrypoint set_paused --arg False --burn-cap 1
+expect_ok   "P3 accepts" transfer 0 from $P3 to tezinvaders --entrypoint accept_admin --burn-cap 1
+s=$(storage); echo "$s" | grep -q "Pair \"$p3_addr\" None 3 " && ok "P3 is admin, no proposal pending" || bad "handover" "$s"
+expect_fail "the old admin is out" NOT_ADMIN transfer 0 from $ADMIN to tezinvaders --entrypoint set_paused --arg True --burn-cap 1
+expect_ok   "P3 hands it back" transfer 0 from $P3 to tezinvaders --entrypoint set_admin --arg "Some \"$admin_addr\"" --burn-cap 1
+expect_ok   "P3 can withdraw a proposal" transfer 0 from $P3 to tezinvaders --entrypoint set_admin --arg None --burn-cap 1
+expect_fail "a withdrawn proposal cannot be accepted" NOT_PENDING_ADMIN transfer 0 from $ADMIN to tezinvaders --entrypoint accept_admin --burn-cap 1
+expect_ok   "P3 proposes the admin again" transfer 0 from $P3 to tezinvaders --entrypoint set_admin --arg "Some \"$admin_addr\"" --burn-cap 1
+expect_ok   "the admin accepts" transfer 0 from $ADMIN to tezinvaders --entrypoint accept_admin --burn-cap 1
 
 echo "set_token_metadata"
 info=$(node "$HERE/storage.ts" --token-info 0 --image-base https://example.org/badges/)
@@ -198,51 +220,46 @@ echo "$tm" | grep -q "$(printf 'https://example.org/badges/dollar.svg' | xxd -p 
 expect_ok   "P2 can still transfer badge 0" transfer 0 from $P2 to tezinvaders --entrypoint transfer --arg "$(tx "$p2_addr" "$p3_addr" 0 1)" --burn-cap 1
 
 echo "the grace after the deadline: scores of games started before it, no tickets, no settlement"
-# Round 1 ended at the epoch, now; P2 leads with 700 and the pool holds 1 tez (funded by the origination).
-init=$(node "$HERE/storage.ts" --admin "$admin_addr" --fee 1000000 --verifier "$VPK" --round-length $WEEK --round-ends 0 --advent-start 0 --advent-token 100 | sed "s/ 1 0 0 $WEEK (Pair 0 100) \"$VPK\" None {} {} / 1 1000000 0 $WEEK (Pair 0 100) \"$VPK\" (Some (Pair \"$p2_addr\" 700)) { Elt \"$p2_addr\" 700 } {} /")
-expect_ok   "origination with a round that just ended" originate contract grace transferring 1 from $ADMIN running "$CONTRACT" --init "$init" --burn-cap 20 --force
+# Round 1 ended at the epoch, now; P2 leads with 700.
+init=$(node "$HERE/storage.ts" --admin "$admin_addr" --verifier "$VPK" --round-length $WEEK --round-ends 0 --advent-start 0 --advent-token 100 | sed "s/ 1 False 0 $WEEK (Pair 0 100) \"$VPK\" None {} {} / 1 False 0 $WEEK (Pair 0 100) \"$VPK\" (Some (Pair \"$p2_addr\" 700)) { Elt \"$p2_addr\" 700 } {} /")
+expect_ok   "origination with a round that just ended" originate contract grace transferring 0 from $ADMIN running "$CONTRACT" --init "$init" --burn-cap 20 --force
 submit_ok   "P2 submits a game started before the deadline" $P2 "$p2_addr" 900 grace
 [ "$(score_of "$p2_addr" grace)" = 900 ] && ok "P2's score is 900" || bad "grace score" "$(score_of "$p2_addr" grace)"
 STARTED=0; submit_fail "a game started at the deadline does not count" ROUND_OVER $P2 "$p2_addr" 950 grace; STARTED=-1
-expect_fail "no tickets during the grace" ROUND_SETTLING transfer 1 from $P1 to grace --entrypoint play --burn-cap 1
+expect_fail "no joining during the grace" ROUND_SETTLING transfer 0 from $P1 to grace --entrypoint play --burn-cap 1
 expect_fail "nobody but the admin ends it during the grace" ROUND_RUNNING transfer 0 from $P3 to grace --entrypoint end_round --burn-cap 1
-before=$(balance $P2)
 expect_ok   "the admin can" transfer 0 from $ADMIN to grace --entrypoint end_round --burn-cap 1
-after=$(balance $P2)
-awk -v a="$after" -v b="$before" 'BEGIN{exit !(a-b > 0.99 && a-b < 1.01)}' && ok "P2 was paid with the grace score" || bad "grace payout" "before=$before after=$after"
+expect_bal  "P2 won with the grace score" "$p2_addr" $CHAMP 1 grace
 [ "$(champion 1 grace)" = "Pair \"$p2_addr\" 900" ] && ok "champions[1] = P2 / 900" || bad "grace champions" "$(champion 1 grace)"
 
 echo "a round whose deadline and grace have passed"
-init=$(node "$HERE/storage.ts" --admin "$admin_addr" --fee 1000000 --verifier "$VPK" --round-length $WEEK --round-ends=-600 --advent-start 0 --advent-token 100)
+init=$(node "$HERE/storage.ts" --admin "$admin_addr" --verifier "$VPK" --round-length $WEEK --round-ends=-600 --advent-start 0 --advent-token 100)
 expect_ok   "origination" originate contract closed transferring 0 from $ADMIN running "$CONTRACT" --init "$init" --burn-cap 20 --force
 STARTED=-700
 submit_fail "no scores after the grace" ROUND_OVER $P1 "$p1_addr" 10 closed
 expect_fail "no doors after it either" ROUND_OVER transfer 0 from $P1 to closed --entrypoint claim_advent --arg "Pair (Pair 600 $FAR) (Pair -700 \"$(proof "$p1_addr" 600 $FAR closed -700)\")" --burn-cap 1
 STARTED=-1
 expect_ok   "anyone can end it" transfer 0 from $P3 to closed --entrypoint end_round --burn-cap 1
-s=$(storage closed); echo "$s" | grep -q " 2 0 \"1970-01-08T00:00:01Z\" $WEEK " && ok "round 2 runs for a week from now" || bad "closed reset" "$s"
-expect_ok   "tickets sell again" transfer 1 from $P1 to closed --entrypoint play --burn-cap 1
+s=$(storage closed); echo "$s" | grep -q " 2 False \"1970-01-08T00:00:01Z\" $WEEK " && ok "round 2 runs for a week from now" || bad "closed reset" "$s"
+expect_ok   "joining works again" transfer 0 from $P1 to closed --entrypoint play --burn-cap 1
 
 echo "lazy settlement: a ticket bought after the deadline pays out the old round"
-# Round 1 (and its grace) already over at origination, with P2 on the board and 1 tez in the pool (funded by the origination).
-init=$(node "$HERE/storage.ts" --admin "$admin_addr" --fee 1000000 --verifier "$VPK" --round-length $WEEK --round-ends=-600 --advent-start 0 --advent-token 100 | sed "s/ 1 0 -600 $WEEK (Pair 0 100) \"$VPK\" None {} {} / 1 1000000 -600 $WEEK (Pair 0 100) \"$VPK\" (Some (Pair \"$p2_addr\" 700)) { Elt \"$p2_addr\" 700 } {} /")
-expect_ok   "origination with a finished round" originate contract stale transferring 1 from $ADMIN running "$CONTRACT" --init "$init" --burn-cap 20 --force
+# Round 1 (and its grace) already over at origination, with P2 leading.
+init=$(node "$HERE/storage.ts" --admin "$admin_addr" --verifier "$VPK" --round-length $WEEK --round-ends=-600 --advent-start 0 --advent-token 100 | sed "s/ 1 False -600 $WEEK (Pair 0 100) \"$VPK\" None {} {} / 1 False -600 $WEEK (Pair 0 100) \"$VPK\" (Some (Pair \"$p2_addr\" 700)) { Elt \"$p2_addr\" 700 } {} /")
+expect_ok   "origination with a finished round" originate contract stale transferring 0 from $ADMIN running "$CONTRACT" --init "$init" --burn-cap 20 --force
 submit_fail "nobody can score into it" ROUND_OVER $P2 "$p2_addr" 900 stale
-before=$(balance $P2)
-expect_ok   "P1 buys a ticket" transfer 1 from $P1 to stale --entrypoint play --burn-cap 1
-after=$(balance $P2)
-awk -v a="$after" -v b="$before" 'BEGIN{exit !(a-b > 0.99 && a-b < 1.01)}' \
-  && ok "P2 was paid the 1 tez pool by P1's ticket ($before -> $after)" || bad "lazy payout" "before=$before after=$after"
+expect_ok   "P1 joins" transfer 0 from $P1 to stale --entrypoint play --burn-cap 1
+expect_bal  "P1's ticket settled round 1: P2 holds a Round Champion token" "$p2_addr" $CHAMP 1 stale
 s=$(storage stale)
 [ "$(champion 1 stale)" = "Pair \"$p2_addr\" 700" ] && ok "champions[1] = P2 / 700" || bad "stale champions" "$(champion 1 stale)"
-echo "$s" | grep -q " 2 1000000 \"1970-01-08T00:00:01Z\" $WEEK (Pair \"1970-01-01T00:00:00Z\" 100) \"$VPK\" None " && [ "$(score_of "$p1_addr" stale)" = 0 ] && ok "round 2 holds P1's ticket and fee, nobody leads yet, deadline a week out" || bad "stale reset" "$s"
+echo "$s" | grep -q " 2 False \"1970-01-08T00:00:01Z\" $WEEK (Pair \"1970-01-01T00:00:00Z\" 100) \"$VPK\" None " && [ "$(score_of "$p1_addr" stale)" = 0 ] && ok "round 2 holds P1's ticket, nobody leads yet, deadline a week out" || bad "stale reset" "$s"
 submit_ok   "P1 scores in the new round" $P1 "$p1_addr" 10 stale
 expect_fail "a proof for another contract" BAD_PROOF transfer 0 from $P1 to stale --entrypoint submit_score --arg "Pair (Pair 20 $FAR) (Pair $STARTED \"$(proof "$p1_addr" 20 $FAR)\")" --burn-cap 1
 expect_fail "the new round cannot be ended early by a player" ROUND_RUNNING transfer 0 from $P3 to stale --entrypoint end_round --burn-cap 1
 
 echo "a new round"
 expect_ok   "admin ends the round" transfer 0 from $ADMIN to tezinvaders --entrypoint end_round --burn-cap 1
-expect_ok   "P3 buys a ticket" transfer 0.25 from $P3 to tezinvaders --entrypoint play --burn-cap 1
+expect_ok   "P3 joins" transfer 0 from $P3 to tezinvaders --entrypoint play --burn-cap 1
 ROUND_OFFSET=-1; submit_fail "a proof for the previous round is refused" BAD_PROOF $P3 "$p3_addr" 760; ROUND_OFFSET=0
 submit_ok   "a proof for this round is fine" $P3 "$p3_addr" 100
 
@@ -255,27 +272,23 @@ DAY=0
 claim_ok   "P3 opens door 1 of the new calendar" $P3 "$p3_addr" 800
 expect_bal "P3 holds token 125" "$p3_addr" 125 1
 
-echo "a round nobody scores in: the pool carries over"
-init=$(node "$HERE/storage.ts" --admin "$admin_addr" --fee 1000000 --verifier "$VPK" --round-length $WEEK --round-ends $FAR --advent-start 0 --advent-token 100)
+echo "a round nobody scores in: no champion"
+init=$(node "$HERE/storage.ts" --admin "$admin_addr" --verifier "$VPK" --round-length $WEEK --round-ends $FAR --advent-start 0 --advent-token 100)
 expect_ok   "origination" originate contract quiet transferring 0 from $ADMIN running "$CONTRACT" --init "$init" --burn-cap 20 --force
-expect_ok   "P1 buys a ticket" transfer 1 from $P1 to quiet --entrypoint play --burn-cap 1
-expect_ok   "P2 buys a ticket" transfer 1 from $P2 to quiet --entrypoint play --burn-cap 1
-s=$(storage quiet); echo "$s" | grep -q " 1 2000000 \"[0-9T:Z-]*\" $WEEK (Pair \"[0-9T:Z-]*\" 100) \"$VPK\" None " && ok "a ticket does not make a leader" || bad "no leader" "$s"
+expect_ok   "P1 joins" transfer 0 from $P1 to quiet --entrypoint play --burn-cap 1
+expect_ok   "P2 joins" transfer 0 from $P2 to quiet --entrypoint play --burn-cap 1
+s=$(storage quiet); echo "$s" | grep -q " 1 False \"[0-9T:Z-]*\" $WEEK (Pair \"[0-9T:Z-]*\" 100) \"$VPK\" None " && ok "joining does not make a leader" || bad "no leader" "$s"
 submit_ok   "P2 submits 0 (no lead)" $P2 "$p2_addr" 0 quiet
-before=$(balance $P1)
 expect_ok   "admin ends the round" transfer 0 from $ADMIN to quiet --entrypoint end_round --burn-cap 1
-after=$(balance $P1)
-[ "$before" = "$after" ] && ok "nobody was paid" || bad "no payout" "before=$before after=$after"
-s=$(storage quiet); echo "$s" | grep -q " 2 2000000 \"[0-9T:Z-]*\" $WEEK " && ok "round 2 starts with the 2 tez pool" || bad "rollover" "$s"
 [ -z "$(champion 1 quiet)" ] && ok "nothing archived for round 1" || bad "champions" "$(champion 1 quiet)"
-expect_ok   "P1 buys a ticket for round 2" transfer 1 from $P1 to quiet --entrypoint play --burn-cap 1
+expect_bal  "nobody got a Round Champion token" "$p2_addr" $CHAMP 0 quiet
+expect_ok   "P1 joins round 2" transfer 0 from $P1 to quiet --entrypoint play --burn-cap 1
 submit_ok   "P1 scores 40" $P1 "$p1_addr" 40 quiet
-before=$(balance $P1)
 expect_ok   "admin ends round 2" transfer 0 from $ADMIN to quiet --entrypoint end_round --burn-cap 1
-after=$(balance $P1)
-awk -v a="$after" -v b="$before" 'BEGIN{exit !(a-b > 2.99 && a-b < 3.01)}' \
-  && ok "P1 received both rounds' pools, 3 tez ($before -> $after)" || bad "rollover payout" "before=$before after=$after"
 [ "$(champion 2 quiet)" = "Pair \"$p1_addr\" 40" ] && ok "champions[2] = P1 / 40" || bad "champions" "$(champion 2 quiet)"
+expect_bal  "P1 holds a Round Champion token" "$p1_addr" $CHAMP 1 quiet
+expect_ok   "the champion token is transferable" transfer 0 from $P1 to quiet --entrypoint transfer --arg "$(tx "$p1_addr" "$p3_addr" $CHAMP 1)" --burn-cap 1
+expect_bal  "P3 holds it now" "$p3_addr" $CHAMP 1 quiet
 
 echo
 echo "$pass passed, $fail failed"

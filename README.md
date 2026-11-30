@@ -1,8 +1,9 @@
 # TezInvaders
 
-Space Invaders, except the invaders are fiat currencies and you fly a ꜩ. A Tezos dApp prototype:
-connect a wallet, pay an entry fee into the prize pool, post your score to the chain, and the
-round's top scorer gets paid out by the contract.
+Space Invaders, except the invaders are fiat currencies and you fly a ꜩ. A free-to-play Tezos dApp:
+connect a wallet, join the round (no fee, just the network's), post verified scores to the chain,
+and collect FA2 tokens: badges for score milestones, Advent doors in December, and a gold Round
+Champion token for each round you win. No money goes in or out.
 
 ## Run the game
 
@@ -26,11 +27,12 @@ npm run dev
 ```
 
 Rounds have a deadline on chain (one day by default, `ROUND_LENGTH` at deploy time or the
-admin's "Round length" box in the panel). The pool goes in full to the round's top scorer (a
-score above 0; a round nobody scores in carries its pool over to the next one): the
-first ticket bought after the deadline settles the round itself, the admin can end a round at
-any time, and once the deadline has passed anyone can press "End round & pay out" (see "Round
-payouts" below for the hourly backstop).
+admin's "Round length" box in the panel). The round's top scorer (a score above 0) gets a Round
+Champion token: the first player to join after the deadline settles the round itself, the admin
+can end a round at any time, and once the deadline and its grace have passed anyone can press
+"End round" (see "Rounds" below for the hourly backstop). The admin can pause joining and
+submitting in an emergency, and hands the contract over in two steps (`set_admin`, then
+`accept_admin` from the new address).
 
 Scores also earn badges: FA2 tokens the contract mints the first time a player's all-time best
 reaches 1,000 (Dollar TezInvader), 3,000 (Euro), 5,000 (Pound), 8,000 (Yen) and 12,000 (the
@@ -136,10 +138,10 @@ calling `deposit` with the rollup address and the RLP routing data for the tz1 r
 Bridge menu does the same. Originating on the L2 node works, but octez-client never sees the
 confirmation: pass `WAIT=none` to the deploy script and read the KT1 from the Etherlink TzKT.
 
-## Round payouts
+## Rounds
 
-The contract settles itself: the first ticket bought after a round's deadline pays the pool to
-that round's top scorer and opens the next round in the same transaction. As a backstop for
+The contract settles itself: the first player to join after a round's deadline (and its 10-minute
+grace) mints the old round's Champion token and opens the next round in the same transaction. As a backstop for
 rounds nobody follows, `deploy/end-rounds.sh` calls `end_round` on every contract listed in
 `.env.production` once its deadline has passed; `deploy/com.tezinvaders.end-rounds.plist`
 runs it hourly under launchd (install steps are in the plist's comment).
@@ -148,7 +150,7 @@ runs it hourly under launchd (install steps are in the plist's comment).
 
 - `src/game/` — the game: `sim.ts` (rules, testable), `render.ts`, `sprites.ts`, `input.ts`, `Game.ts`
 - `src/chain/` — Octez Connect wallet session, contract calls via octez.js, badge definitions
-- `src/ui/panel.ts` — wallet / pool / leaderboard / hall of fame panel
-- `contract/` — the Michelson contract (prize pool + FA2 badges) plus storage generator, mockup test, deploy and end-round scripts
+- `src/ui/panel.ts` — wallet / round / badges / leaderboard / hall of fame panel
+- `contract/` — the Michelson contract (rounds, scores, FA2 tokens) plus storage generator, mockup test, deploy and end-round scripts
 
 See `CLAUDE.md` for the architecture and the contract's storage layout.

@@ -27,7 +27,7 @@
     },
     {
       "name": "ushuaianet", "chain": "ushuaianet", "layer": "l1", "label": "Ushuaianet", "path": "/ushuaianet",
-      "chainId": "NetXpX8WSZkAZZA", "rpcUrl": "https://rpc.ushuaianet.teztnets.com", "contractAddress": "KT1TP6haQKX47ybf4w9Qmct1cDPWULQ3XX5g",
+      "chainId": "NetXpX8WSZkAZZA", "rpcUrl": "https://rpc.ushuaianet.teztnets.com", "contractAddress": "KT1SrPSRR18HkXr9c524zn37RJi1P5RkRNq1",
       "rpcFallbacks": ["https://rpc.tzkt.io/ushuaianet"],
       "tzktApi": "https://api.ushuaianet.tzkt.io", "explorer": "https://ushuaianet.tzkt.io",
       "faucet": "https://faucet.ushuaianet.teztnets.com"

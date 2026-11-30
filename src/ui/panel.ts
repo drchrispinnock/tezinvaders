@@ -1,6 +1,6 @@
 import { ADVENT_DAYS, ADVENT_THRESHOLD, adventDay, adventImageUrl } from "../chain/advent";
-import { BADGES, badgeDataUri, badgeFor } from "../chain/badges";
-import { CHAINS, DEFAULT_NETWORK, LAYERS, LAYER_SWITCH, config, formatTez, hasContract, isLayer, networkFor, pathFor, shortAddress, type NetworkName } from "../chain/config";
+import { BADGES, CHAMPION, badgeDataUri, badgeFor } from "../chain/badges";
+import { CHAINS, DEFAULT_NETWORK, LAYERS, LAYER_SWITCH, config, hasContract, isLayer, networkFor, pathFor, shortAddress, type NetworkName } from "../chain/config";
 import { ROUND_GRACE_S, roundOver, roundSettleable, type GameStorage, type PlayerState, type ScoreEntry } from "../chain/contract";
 import type { GameRecord, GameTicket } from "../chain/verifier";
 import { aliasOf } from "../chain/tzkt";
@@ -36,9 +36,11 @@ export interface PanelState {
 export interface PanelActions {
   connect(): void;
   disconnect(): void;
-  buyTicket(): void;
+  joinRound(): void;
   submitScore(): void;
   endRound(): void;
+  /** Admin: the emergency stop. */
+  setPaused(paused: boolean): void;
   /** Admin: set the round length (seconds) and reschedule the current round to end that long from now. */
   setRoundLength(seconds: number): void;
   /** Claim the Advent door of the day the pending game started. */
@@ -80,7 +82,7 @@ export function formatDuration(ms: number): string {
   return `${m}m`;
 }
 
-/** The right-hand dApp panel: wallet, prize pool, badges, this round's leaderboard and the hall of fame. */
+/** The right-hand dApp panel: wallet, the round, badges, this round's leaderboard and the hall of fame. */
 export class Panel {
   private readonly root: HTMLElement;
   /** Typed-but-not-submitted input values, kept across re-renders. */
@@ -111,6 +113,7 @@ export class Panel {
         return;
       }
       const action = btn.dataset.action as Exclude<keyof PanelActions, "switchNetwork">;
+      if (action === "setPaused") { this.actions.setPaused(btn.dataset.paused === "true"); return; }
       if (action === "setRoundLength") {
         // Untouched box: keep the stored length to the second (it may not be a whole number of hours).
         const draft = this.drafts.roundLength;
@@ -153,7 +156,7 @@ export class Panel {
     let poolHtml: string;
     if (!hasContract()) {
       poolHtml = config.network !== DEFAULT_NETWORK
-        ? `<p class="muted">${config.label} is coming soon. Free play here; <a href="${pathFor(DEFAULT_NETWORK)}">play for the prize pool on Shadownet</a>.</p>`
+        ? `<p class="muted">${config.label} is coming soon. Free play here; <a href="${pathFor(DEFAULT_NETWORK)}">play the rounds on Shadownet</a>.</p>`
         : `<p class="muted">No contract configured on ${config.label}. Free play only.<br>
         Deploy <code>contract/tezinvaders.tz</code> and put the KT1 into <code>src/chain/networks.json</code>.</p>`;
     } else if (!s.storage) {
@@ -169,16 +172,16 @@ export class Panel {
         : `<span title="${endsAt}">ends in ${formatDuration(st.roundEnds - Date.now())}</span>`;
       const roundLengthHours = String(Math.round(st.roundLength / 36) / 100);
       const canPayOut = isAdmin || (me && settleable);
+      const closed = st.paused || (over && !settleable);
       poolHtml = `
         <div class="row"><span>Round ${st.round}</span>${deadline}</div>
-        <div class="row"><span>Prize pool</span><span class="big">${formatTez(st.pool)}</span></div>
-        <div class="row"><span>Entry fee</span><span>${formatTez(st.entryFee)}</span></div>
+        ${st.paused ? `<p class="danger">Paused by the admin: joining, submitting and claiming are off for now.</p>` : ""}
         <div class="row">
-          <span>${settleable ? `Next ticket settles it and starts round ${st.round + 1}` : over ? "Tickets reopen once the round settles" : hasTicket ? `Ticket held · best ${ticket ?? 0}` : `<span class="free">Free play</span>`}</span>
-          <button data-action="buyTicket" ${dis} ${!me || (over && !settleable) ? "disabled" : ""}>${hasTicket && !over ? "Top up pool" : "Buy ticket"}</button>
+          <span>${settleable ? `Joining settles it and starts round ${st.round + 1}` : over ? "Joining reopens once the round settles" : hasTicket ? `In this round · best ${ticket ?? 0}` : `<span class="free">Free play</span>`}</span>
+          ${hasTicket && !over ? "" : `<button data-action="joinRound" ${dis} ${!me || closed ? "disabled" : ""}>Join round</button>`}
         </div>
-        ${hasTicket ? "" : `<p class="muted">${me ? "Buy a ticket to submit your score." : "Connect your wallet and buy a ticket to submit your score."}</p>`}
-        <p class="muted">The best score above 0 at the deadline takes the pool (games started before it can be submitted for ${ROUND_GRACE_S / 60} minutes after). If nobody scores, it carries over to the next round.</p>
+        ${hasTicket ? "" : `<p class="muted">${me ? "Joining is free (just the network fee) and lets you submit scores." : "Connect your wallet and join the round to submit your scores. It's free."}</p>`}
+        <p class="muted">The best score above 0 at the deadline wins the round's Champion token (games started before it can be submitted for ${ROUND_GRACE_S / 60} minutes after).</p>
         ${hasTicket && !over && !s.nextGame && config.verifierUrl ? `<p class="muted">Getting your game seed from the verifier…</p>` : ""}
         ${s.pendingScore !== null && hasTicket && s.pendingScore > (ticket ?? 0)
           ? !pendingTicket || pendingTicket.round !== st.round
@@ -191,7 +194,9 @@ export class Panel {
                  <button class="submit" data-action="submitScore" ${dis} title="The verifier replays your game and signs the score">Submit score on-chain</button></div>`
           : ""}
         ${canPayOut ? `<div class="row"><span class="muted">${isAdmin ? "You are the admin" : "Deadline passed"}</span>
-               <button class="secondary" data-action="endRound" ${dis}>End round &amp; pay out</button></div>` : ""}
+               <button class="secondary" data-action="endRound" ${dis}>End round</button></div>` : ""}
+        ${isAdmin ? `<div class="row"><span class="muted">Emergency stop</span>
+               <button class="secondary" data-action="setPaused" data-paused="${!st.paused}" ${dis}>${st.paused ? "Resume" : "Pause"}</button></div>` : ""}
         ${isAdmin ? `<div class="row"><label class="muted">Round length
                <input data-field="roundLength" type="number" min="0.01" step="any" value="${this.drafts.roundLength ?? roundLengthHours}" ${dis}> h</label>
                <button class="secondary" data-action="setRoundLength" ${dis}>Schedule</button></div>` : ""}`;
@@ -217,7 +222,7 @@ export class Panel {
       ${s.switching ? `<div class="banner">Switching to ${esc(s.switching)}…</div>` : ""}
       <h1><img class="logo" src="${import.meta.env.BASE_URL}tezos.svg" alt="" width="18" height="24" />${config.layer === "l2" ? `<sup class="x" title="Tezos X">X</sup>` : ""} TEZINVADERS</h1>
       <section><div class="row"><h2>Wallet</h2>${networkHtml}</div>${walletHtml}</section>
-      <section><h2>Prize pool</h2>${poolHtml}</section>
+      <section><h2>Round</h2>${poolHtml}</section>
       ${adventHtml}
       ${badgesHtml}
       <section><h2>Leaderboard · this round</h2>
@@ -255,10 +260,10 @@ export class Panel {
       ? "Preview: this is how the calendar will look from 1 December."
       : today === null
       ? "The calendar has closed for this year."
-      : !me ? `Ticket holders who score over ${ADVENT_THRESHOLD} on a December day open that day's door.`
+      : !me ? `Players who score over ${ADVENT_THRESHOLD} on a December day open that day's door.`
       : canClaim ? `<span>Scored ${s.pendingScore}: door ${door + 1} is open</span>`
       : claimedToday ? `Door ${today + 1} is claimed. Come back tomorrow.`
-      : !hasTicket ? `Buy a ticket and score over ${ADVENT_THRESHOLD} today to open door ${today + 1}.`
+      : !hasTicket ? `Join the round and score over ${ADVENT_THRESHOLD} today to open door ${today + 1}.`
       : `Score over ${ADVENT_THRESHOLD} today to open door ${today + 1}.`;
     return `<section><h2>Advent calendar</h2><div class="advent">${doors}</div>
       <div class="row"><span class="muted">${caption}</span>${canClaim ? `<button data-action="claimAdvent" ${s.busy ? "disabled" : ""}>Claim door ${door + 1}</button>` : ""}</div></section>`;
@@ -268,13 +273,18 @@ export class Panel {
     const owned = s.badges?.owned ?? new Set<number>();
     const best = s.badges?.best ?? 0;
     const next = BADGES.find((b) => b.threshold > best);
+    const wins = s.badges?.champion ?? 0;
     const tiles = BADGES.map((b) => `
       <figure class="badge ${owned.has(b.id) ? "owned" : ""}" title="${b.name}: ${b.threshold.toLocaleString()} points">
         <img src="${badgeDataUri(b)}" alt="${b.name}" width="48" height="48">
         <figcaption>${b.threshold.toLocaleString()}</figcaption>
-      </figure>`).join("");
+      </figure>`).join("") + `
+      <figure class="badge ${wins > 0 ? "owned" : ""}" title="${CHAMPION.name}: one for every round won">
+        <img src="${badgeDataUri(CHAMPION)}" alt="${CHAMPION.name}" width="48" height="48">
+        <figcaption>${wins > 0 ? `×${wins}` : "champ"}</figcaption>
+      </figure>`;
     const caption = !me
-      ? "Connect a wallet to see yours. Badges are FA2 tokens minted to ticket holders when their all-time best score crosses each line."
+      ? "Connect a wallet to see yours. Badges are FA2 tokens minted to players when their all-time best score crosses each line; the gold ship goes to each round's winner."
       : s.badges === null
         ? "Loading…"
         : `All-time best ${best.toLocaleString()}${badgeFor(best) ? ` · ${badgeFor(best)!.name}` : ""}` +

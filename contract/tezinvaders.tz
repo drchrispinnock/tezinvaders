@@ -1,10 +1,11 @@
-# TezInvaders prize pool, on-chain high score table and FA2 badge collection.
+# TezInvaders: free-to-play rounds with an on-chain high score table and FA2 collectibles (badges, Advent doors,
+# and a Round Champion token for each round's winner). Nothing is paid in and nothing is paid out.
 #
 # Storage is a right comb; field access uses GET/UPDATE n:
-#   1  admin          address        may end rounds early and change the fee / round length / verifier
-#   3  entry_fee      mutez          price of one ticket for the current round
+#   1  admin          address        may end rounds early, pause, and change the round length / verifier / admin
+#   3  pending_admin  option address the admin's proposed successor, until it calls accept_admin
 #   5  round          nat            current round number (starts at 1)
-#   7  pool           mutez          prize pool for the current round
+#   7  paused         bool           when True, play / submit_score / claim_advent refuse (PAUSED)
 #   9  round_ends     timestamp      games started from this moment no longer count; scores of games started
 #                                    before it are accepted for GRACE (600 s) more, then anyone may call end_round
 #                                    and the next play settles the round itself before taking the ticket
@@ -24,12 +25,12 @@
 # Badges (FA2 token ids), minted once per player the first time their all-time best reaches the threshold:
 #   0 Dollar TezInvader  1000    1 Euro TezInvader  3000    2 Pound TezInvader  5000
 #   3 Yen TezInvader     8000    4 TezInvaders Mothership   12000
+# Token 5, TezInvaders Round Champion: one minted to each round's winner (a balance counts rounds won).
 #
 # Entrypoints:
-#   play              pay exactly entry_fee (implicit accounts only); grants a ticket (score 0, not a lead) and grows the pool.
-#                     Refused (ROUND_SETTLING) during the GRACE after the deadline; after that it first settles the
-#                     finished round (see end_round) and the ticket goes into the new one, so payouts never depend on an
-#                     off-chain caller
+#   play              join the current round for free (implicit accounts only; no tez): grants a ticket (score 0, not a
+#                     lead). Refused (ROUND_SETTLING) during the GRACE after the deadline; after that it first settles
+#                     the finished round (see end_round) and the ticket goes into the new one
 #   submit_score      ((score, expires), (started, proof)): ticket holders record a score the verifier attested to.
 #                     proof is the verifier's signature over
 #                     PACK (pair (pair chain_id self_address) (pair (pair sender score) (pair expires (pair round started)))),
@@ -37,10 +38,12 @@
 #                     `started` is when the verifier issued the game's seed (verifier/attest.ts: seeds are unpredictable,
 #                     and a game cannot be submitted sooner than it takes to play). Kept only if higher than their best;
 #                     takes the round lead when strictly higher than the leader's; mints badges
-#   end_round         pay the whole pool to the leader, archive them, start a new round. A round nobody
-#                     scored in has no leader: its pool carries over to the next round and nothing is archived.
+#   end_round         archive the leader to champions and mint them a Round Champion token, start a new round.
+#                     A round nobody scored in (above 0) has no leader and archives nothing.
 #                     Admin at any time; anyone once round_ends + GRACE has passed.
-#   set_entry_fee m   admin: change the ticket price
+#   set_admin a?      admin: propose a successor (Some address) or withdraw the proposal (None)
+#   accept_admin      the proposed successor takes over (NOT_PENDING_ADMIN for anyone else)
+#   set_paused b      admin: emergency stop for play, submit_score and claim_advent; end_round still works
 #   set_round_length  admin: seconds per round; also reschedules the current round to NOW + length
 #   set_verifier k    admin: rotate the attestation key
 #   claim_advent      ((score, expires), (started, proof)), attested as for submit_score: a ticket holder with a score over
@@ -51,7 +54,7 @@
 #   set_token_metadata admin: replace one badge's TZIP-21 token_info (e.g. to move the images)
 #   transfer / balance_of / update_operators   TZIP-12 (FA2)
 parameter (or (or (or (unit %play) (pair %submit_score (pair (nat %score) (timestamp %expires)) (pair (timestamp %started) (signature %proof))))
-                  (or (unit %end_round) (mutez %set_entry_fee)))
+                  (or (unit %end_round) (or (option %set_admin address) (or (unit %accept_admin) (bool %set_paused)))))
               (or (or (or (int %set_round_length)
                           (list %transfer (pair (address %from_)
                                                 (list %txs (pair (address %to_) (pair (nat %token_id) (nat %amount)))))))
@@ -65,9 +68,9 @@ parameter (or (or (or (unit %play) (pair %submit_score (pair (nat %score) (times
                       (or (pair %claim_advent (pair (nat %score) (timestamp %expires)) (pair (timestamp %started) (signature %proof)))
                           (pair %set_advent (timestamp %start) (nat %first_token))))));
 storage (pair (address %admin)
-              (mutez %entry_fee)
+              (option %pending_admin address)
               (nat %round)
-              (mutez %pool)
+              (bool %paused)
               (timestamp %round_ends)
               (int %round_length)
               (pair %advent (timestamp %start) (nat %first_token))
@@ -83,34 +86,35 @@ storage (pair (address %admin)
               (big_map %metadata string bytes));
 code {
        UNPAIR;                                                     # param : storage
-       # Settlement, run by end_round, and by play once the deadline has passed (lazy settlement:
-       # the first ticket after the deadline pays out the old round and starts the new one, so
-       # payouts never depend on anyone calling end_round). Pays the whole pool to the top
-       # scorer (ties: the earlier one, see submit_score) and archives them; with no leader (nobody
-       # scored above 0) the pool carries over. Then clears the board, bumps the round and sets the
-       # next deadline. Kept at the bottom of the stack for the entrypoints to EXEC.
+       # Settlement, run by end_round, and by play once the deadline and its grace have passed (lazy
+       # settlement: the first ticket after them closes the old round and starts the new one). The top
+       # scorer (ties: the earlier one, see submit_score) is archived to champions and minted one Round
+       # Champion token (id 5); a round nobody scored in above 0 has no leader and archives nothing. Then
+       # clears the board, bumps the round and sets the next deadline. Kept at the bottom of the stack for
+       # the entrypoints to EXEC; it emits no operations (nothing is paid out).
        # (LAMBDA needs the storage type spelt out; keep it in step with the storage declaration.)
        LAMBDA
-         (pair address mutez nat mutez timestamp int (pair timestamp nat) key (option (pair address nat)) (big_map address nat) (big_map nat (pair address nat)) (big_map address nat) (big_map (pair address nat) (pair nat bool)) (big_map (pair address nat) nat) (big_map (pair address (pair address nat)) unit) (big_map nat (pair nat (map string bytes))) (big_map string bytes))
-         (pair (list operation) (pair address mutez nat mutez timestamp int (pair timestamp nat) key (option (pair address nat)) (big_map address nat) (big_map nat (pair address nat)) (big_map address nat) (big_map (pair address nat) (pair nat bool)) (big_map (pair address nat) nat) (big_map (pair address (pair address nat)) unit) (big_map nat (pair nat (map string bytes))) (big_map string bytes)))
+         (pair address (option address) nat bool timestamp int (pair timestamp nat) key (option (pair address nat)) (big_map address nat) (big_map nat (pair address nat)) (big_map address nat) (big_map (pair address nat) (pair nat bool)) (big_map (pair address nat) nat) (big_map (pair address (pair address nat)) unit) (big_map nat (pair nat (map string bytes))) (big_map string bytes))
+         (pair (list operation) (pair address (option address) nat bool timestamp int (pair timestamp nat) key (option (pair address nat)) (big_map address nat) (big_map nat (pair address nat)) (big_map address nat) (big_map (pair address nat) (pair nat bool)) (big_map (pair address nat) nat) (big_map (pair address (pair address nat)) unit) (big_map nat (pair nat (map string bytes))) (big_map string bytes)))
          { DUP; GET 17;                                              # leader? : storage
            IF_NONE
-             { NIL operation }
+             {}
              { # winner : storage
                DUP 2; GET 21; DUP 2; SOME; DUP 4; GET 5; UPDATE;   # champions' : winner : storage
                DIG 2; SWAP; UPDATE 21; SWAP;                        # winner : storage
-               CAR; CONTRACT unit;
-               IF_NONE { PUSH string "UNPAYABLE_WINNER"; FAILWITH } {};
-               DUP 2; GET 7; UNIT; TRANSFER_TOKENS;
-               NIL operation; SWAP; CONS;
-               SWAP; PUSH mutez 0; UPDATE 7; SWAP };
-           # ops : storage
-           SWAP;
+               CAR; PUSH nat 5; SWAP; PAIR;                         # (winner, 5) : storage
+               DUP 2; GET 27;                                       # ledger : (winner, 5) : storage
+               DUP; DUP 3; GET;
+               IF_NONE { PUSH nat 0 } {};
+               PUSH nat 1; ADD; SOME;                               # Some n : ledger : (winner, 5) : storage
+               DIG 2; UPDATE;                                       # ledger' : storage
+               UPDATE 27 };
+           # storage
            NONE (pair address nat); UPDATE 17;
            EMPTY_BIG_MAP address nat; UPDATE 19;
            DUP; GET 5; PUSH nat 1; ADD; UPDATE 5;
            DUP; GET 11; NOW; ADD; UPDATE 9;
-           SWAP; PAIR };
+           NIL operation; PAIR };
        DUG 2;                                                      # param : storage : settle
        # attested ((score, expires), (started, proof)) (round_ends, (round, verifier)) -> (score, started): the checks
        # submit_score and claim_advent share. The game must have started before the deadline and be submitted within
@@ -141,10 +145,11 @@ code {
              { IF_LEFT
                  { # --- play ---                                   unit : storage : settle
                    DROP;
-                   DUP; GET 3; AMOUNT; COMPARE; EQ;
-                   IF {} { PUSH string "BAD_FEE"; FAILWITH };
-                   # Only implicit accounts may hold tickets: they always accept the payout, whereas a contract
-                   # whose default entrypoint fails would make every settlement revert and trap the pool.
+                   PUSH mutez 0; AMOUNT; COMPARE; EQ;
+                   IF {} { PUSH string "NO_TEZ_ACCEPTED"; FAILWITH };
+                   DUP; GET 7;
+                   IF { PUSH string "PAUSED"; FAILWITH } {};
+                   # Implicit accounts only: a contract could relay games for many players.
                    SENDER; SOURCE; COMPARE; EQ;
                    IF {} { PUSH string "IMPLICIT_ONLY"; FAILWITH };
                    # Past the deadline and its GRACE (scores of games started before the deadline may still arrive,
@@ -154,10 +159,6 @@ code {
                         IF { DUP 2; SWAP; EXEC; UNPAIR } { PUSH string "ROUND_SETTLING"; FAILWITH } }
                       { NIL operation };                              # ops : storage : settle
                    SWAP;                                              # storage : ops : settle
-                   # Refuse ticket holders we could never pay out to.
-                   SENDER; CONTRACT unit;
-                   IF_NONE { PUSH string "UNPAYABLE_SENDER"; FAILWITH } { DROP };
-                   DUP; GET 7; AMOUNT; ADD; UPDATE 7;
                    DUP; GET 19; SENDER; GET;
                    # A ticket is not a lead: only a submitted score above 0 makes a leader (submit_score).
                    IF_NONE
@@ -167,6 +168,8 @@ code {
                  { # --- submit_score ---   ((score, expires), (started, proof)) : storage : settle : attested
                    PUSH mutez 0; AMOUNT; COMPARE; EQ;
                    IF {} { PUSH string "NO_TEZ_ACCEPTED"; FAILWITH };
+                   DUP 2; GET 7;
+                   IF { PUSH string "PAUSED"; FAILWITH } {};
                    DUP 2; GET 15; DUP 3; GET 5; PAIR; DUP 3; GET 9; PAIR; SWAP; PAIR;   # (claim, (ends, (round, key))) : storage : …
                    DUP 4; SWAP; EXEC; CAR;                          # new : storage : settle : attested
                    DUP 2; GET 19; SENDER; GET;
@@ -215,13 +218,33 @@ code {
                       { DUP; GET 9; PUSH int 600; ADD; NOW; COMPARE; GE;   # round_ends + GRACE
                         IF {} { PUSH string "ROUND_RUNNING"; FAILWITH } };
                    DUP 2; SWAP; EXEC }
-                 { # --- set_entry_fee ---                          fee : storage
-                   PUSH mutez 0; AMOUNT; COMPARE; EQ;
-                   IF {} { PUSH string "NO_TEZ_ACCEPTED"; FAILWITH };
-                   DUP 2; GET 1; SENDER; COMPARE; EQ;
-                   IF {} { PUSH string "NOT_ADMIN"; FAILWITH };
-                   UPDATE 3;
-                   NIL operation; PAIR } } }
+                 { IF_LEFT
+                     { # --- set_admin ---                          option address : storage
+                       PUSH mutez 0; AMOUNT; COMPARE; EQ;
+                       IF {} { PUSH string "NO_TEZ_ACCEPTED"; FAILWITH };
+                       DUP 2; GET 1; SENDER; COMPARE; EQ;
+                       IF {} { PUSH string "NOT_ADMIN"; FAILWITH };
+                       UPDATE 3;
+                       NIL operation; PAIR }
+                     { IF_LEFT
+                         { # --- accept_admin ---                   unit : storage
+                           PUSH mutez 0; AMOUNT; COMPARE; EQ;
+                           IF {} { PUSH string "NO_TEZ_ACCEPTED"; FAILWITH };
+                           DROP;
+                           DUP; GET 3;
+                           IF_NONE { PUSH string "NOT_PENDING_ADMIN"; FAILWITH }
+                                   { SENDER; COMPARE; EQ;
+                                     IF {} { PUSH string "NOT_PENDING_ADMIN"; FAILWITH } };
+                           SENDER; UPDATE 1;
+                           NONE address; UPDATE 3;
+                           NIL operation; PAIR }
+                         { # --- set_paused ---                     bool : storage
+                           PUSH mutez 0; AMOUNT; COMPARE; EQ;
+                           IF {} { PUSH string "NO_TEZ_ACCEPTED"; FAILWITH };
+                           DUP 2; GET 1; SENDER; COMPARE; EQ;
+                           IF {} { PUSH string "NOT_ADMIN"; FAILWITH };
+                           UPDATE 7;
+                           NIL operation; PAIR } } } } }
          { IF_LEFT
              { IF_LEFT
                  { IF_LEFT
@@ -309,6 +332,8 @@ code {
                      { # --- claim_advent --- ((score, expires), (started, proof)) : storage : settle : attested
                        PUSH mutez 0; AMOUNT; COMPARE; EQ;
                        IF {} { PUSH string "NO_TEZ_ACCEPTED"; FAILWITH };
+                       DUP 2; GET 7;
+                       IF { PUSH string "PAUSED"; FAILWITH } {};
                        DUP 2; GET 15; DUP 3; GET 5; PAIR; DUP 3; GET 9; PAIR; SWAP; PAIR;
                        DUP 4; SWAP; EXEC; UNPAIR;                   # score : started : storage : settle : attested
                        DUP 3; GET 19; SENDER; MEM;

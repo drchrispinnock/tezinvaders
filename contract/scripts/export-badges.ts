@@ -6,11 +6,11 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { BADGES, badgeSvg } from "../../src/chain/badges.ts";
+import { BADGES, CHAMPION, badgeSvg } from "../../src/chain/badges.ts";
 
 const out = resolve(process.argv[2] ?? join(import.meta.dirname, "../../public/badges"));
 mkdirSync(out, { recursive: true });
-for (const b of BADGES) {
+for (const b of [...BADGES, CHAMPION]) {
   writeFileSync(join(out, `${b.slug}.svg`), badgeSvg(b) + "\n");
   console.log(`${b.slug}.svg  ${b.name} (${b.threshold} pts)`);
 }

@@ -5,7 +5,7 @@
 // taken from the node's answer: a lying RPC could otherwise name a look-alike contract it controls.
 //
 //   node contract/scripts/originate.ts --rpc <url> --verifier edpk… [--admin tezinvaders-admin]
-//        [--fee 1000000] [--round-length 86400] [--no-wait]
+//        [--round-length 86400] [--no-wait]
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -29,7 +29,7 @@ export function originatedAddress(opHash: string): string {
 
 const { values } = parseArgs({ options: {
   rpc: { type: "string" }, verifier: { type: "string" }, admin: { type: "string", default: "tezinvaders-admin" },
-  fee: { type: "string", default: "1000000" }, "round-length": { type: "string", default: "86400" },
+  "round-length": { type: "string", default: "86400" },
   "no-wait": { type: "boolean", default: false },
 } });
 if (!values.rpc || !values.verifier) { console.error("usage: originate.ts --rpc <url> --verifier edpk… [--admin alias]"); process.exit(2); }
@@ -42,7 +42,7 @@ if (!entry?.value.startsWith("unencrypted:")) { console.error(`octez-client has 
 const tezos = new TezosToolkit(values.rpc);
 tezos.setSignerProvider(new InMemorySigner(entry.value.slice("unencrypted:".length)));
 const admin = await tezos.signer.publicKeyHash();
-const init = execFileSync("node", [`${here}storage.ts`, "--admin", admin, "--verifier", values.verifier, "--fee", values.fee!, "--round-length", values["round-length"]!]).toString().trim();
+const init = execFileSync("node", [`${here}storage.ts`, "--admin", admin, "--verifier", values.verifier, "--round-length", values["round-length"]!]).toString().trim();
 const code = readFileSync(`${here}../tezinvaders.tz`, "utf8");
 
 console.error(`originating on ${values.rpc} as ${admin}`);

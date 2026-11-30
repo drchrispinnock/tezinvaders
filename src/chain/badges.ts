@@ -8,7 +8,8 @@
 //
 // Imports carry the .ts extension so Node can run the generator on this file directly.
 
-import { BANK, BANK_COLOR, BANK_SHADE, KINDS, bitmapSize, type Bitmap } from "../game/sprites.ts";
+import { BANK, BANK_COLOR, BANK_SHADE, KINDS, SHIP, SHIP_BADGE, bitmapSize, type Bitmap } from "../game/sprites.ts";
+import { LOGO_H, LOGO_PATH, LOGO_W } from "../game/logo.ts";
 
 /** Where the hosted badge SVGs live: `${BADGE_IMAGE_BASE}${slug}.svg`, i.e. public/badges/ on the live site. */
 export const BADGE_IMAGE_BASE = "https://tezinvaders.xyz/badges/";
@@ -34,8 +35,12 @@ export const BADGES: readonly Badge[] = [
   { id: 4, slug: "mothership", name: "TezInvaders Mothership", symbol: "TZISHIP", threshold: 12000, bitmap: BANK, color: BANK_COLOR, shade: BANK_SHADE },
 ];
 
-export const badgeDescription = (b: Badge): string =>
-  `Awarded for scoring ${b.threshold.toLocaleString("en-US")} points in TezInvaders.`;
+/** Token 5: minted to each round's winner at settlement (a balance counts rounds won). Not a score badge. */
+export const CHAMPION: Badge = { id: 5, slug: "champion", name: "TezInvaders Round Champion", symbol: "TZICHAMP", threshold: 0, bitmap: SHIP, color: "#ffd23f", shade: "#ffffff" };
+
+export const badgeDescription = (b: Badge): string => b.id === CHAMPION.id
+  ? "Awarded to the top scorer of a TezInvaders round. One for every round won."
+  : `Awarded for scoring ${b.threshold.toLocaleString("en-US")} points in TezInvaders.`;
 
 /** Horizontal runs of `ch` as SVG path commands, offset by (ox, oy). */
 function runs(bitmap: Bitmap, ch: string, ox: number, oy: number): string {
@@ -66,8 +71,13 @@ export function badgeSvg(b: Badge): string {
   }).join("");
   // An intrinsic 512px size: wallets and explorers that rasterise SVGs do so at the declared size and
   // would otherwise draw this tiny pixel grid at a few dozen pixels and scale it up blurred.
+  // The Round Champion is the player's cannon in gold, with the ꜩ on its slab as in the game.
+  const scale = SHIP_BADGE.h / LOGO_H;
+  const mark = b.id === CHAMPION.id
+    ? `<path fill="${b.shade}" shape-rendering="geometricPrecision" transform="translate(${ox + SHIP_BADGE.cx - (LOGO_W * scale) / 2} ${oy + SHIP_BADGE.y}) scale(${scale})" d="${LOGO_PATH}"/>`
+    : "";
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${box} ${box}" width="512" height="512" shape-rendering="crispEdges">` +
-    `<rect width="${box}" height="${box}" fill="#05070f"/>${paths}</svg>`;
+    `<rect width="${box}" height="${box}" fill="#05070f"/>${paths}${mark}</svg>`;
 }
 
 export const badgeDataUri = (b: Badge): string => `data:image/svg+xml;base64,${btoa(badgeSvg(b))}`;
