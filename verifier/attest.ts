@@ -20,7 +20,7 @@ const { packDataBytes } = michelCodec;
 const { InMemorySigner } = signer;
 const { encodeExpr } = utils;
 import { blake2b } from "@noble/hashes/blake2.js";
-import { decodeLog, replay } from "../src/game/sim.ts";
+import { CHUNK_TICKS, decodeLog, replay } from "../src/game/sim.ts";
 
 export const ATTESTATION_TTL_S = 15 * 60;
 /**
@@ -36,6 +36,8 @@ export const GAME_BUCKET_S = 300;
 export const TIMING_SLACK_S = 15;
 /** And this much later: time between fetching the seed and starting, pauses, and the bucket itself. */
 export const PAUSE_ALLOWANCE_S = 3600 + GAME_BUCKET_S;
+/** A chunk seed may be asked for this much before the play time its prefix stands for has passed. */
+export const CHUNK_SLACK_S = 2;
 
 export interface Claim {
   chainId: string;
@@ -62,6 +64,12 @@ export interface AttestRequest {
   /** encodeLog() text of the game's inputs. */
   log: string;
 }
+
+/**
+ * A request for the seed of chunk `chunk` (>= 1) of a game: its ticket (`started`, `tag`) and the inputs
+ * recorded so far, of which the first (chunk - 1) * CHUNK_TICKS are bound into the seed.
+ */
+export interface ChunkRequest { chainId: string; contract: string; player: string; round: number; started: number; tag: string; chunk: number; log: string }
 
 /** A request for a game seed: who will play, where, in which round. */
 export interface GameRequest { chainId: string; contract: string; player: string; round: number }
@@ -192,6 +200,40 @@ export function gameSeed(secretKey: string, g: GameRequest & { started: number }
 export const gameTag = (secretKey: string, g: GameRequest & { started: number }): string =>
   Buffer.from(keyed(secretKey, "game tag", `${identity(g)}|${g.started}`).slice(0, 16)).toString("hex");
 
+/**
+ * Digests of a log's whole chunks, chained: digests[j] covers the first j chunks (digests[0] = nothing), so
+ * computing every chunk seed of a long game stays linear.
+ */
+export function chunkDigests(log: readonly number[], upTo: number): Uint8Array[] {
+  const out = [blake2b(new Uint8Array(0), { dkLen: 32 })];
+  for (let j = 1; j <= upTo; j++) {
+    const part = Uint8Array.from(log.slice((j - 1) * CHUNK_TICKS, j * CHUNK_TICKS));
+    const buf = new Uint8Array(32 + part.length);
+    buf.set(out[j - 1]!); buf.set(part, 32);
+    out.push(blake2b(buf, { dkLen: 32 }));
+  }
+  return out;
+}
+
+/**
+ * The seed of chunk k (>= 1) of a game: keyed Blake2b of the game's identity, its start, k, and the digest
+ * of the inputs up to the end of chunk k - 2 (`digest` = chunkDigests(log)[k - 1]). Chunk 1 thus depends on
+ * the ticket alone, and each later chunk on how the game was played until the chunk before last.
+ */
+export function chunkSeed(secretKey: string, g: GameRequest & { started: number }, k: number, digest: Uint8Array): number {
+  const h = keyed(secretKey, "chunk seed", `${identity(g)}|${g.started}|${k}|${Buffer.from(digest).toString("hex")}`);
+  return ((h[0]! << 24) | (h[1]! << 16) | (h[2]! << 8) | h[3]!) >>> 0;
+}
+
+/** Every chunk seed a recorded game of `log.length` ticks needed, indexed by chunk (index 0 unused). */
+export function chunkSeedsFor(secretKey: string, g: GameRequest & { started: number }, log: readonly number[]): number[] {
+  const chunks = Math.max(0, Math.ceil(log.length / CHUNK_TICKS) - 1);
+  const digests = chunkDigests(log, Math.max(0, chunks - 1));
+  const seeds: number[] = [];
+  for (let k = 1; k <= chunks; k++) seeds[k] = chunkSeed(secretKey, g, k, digests[k - 1]!);
+  return seeds;
+}
+
 function checkGameRequest(req: GameRequest): string | null {
   if (typeof req !== "object" || req === null) return "bad request";
   if (typeof req.chainId !== "string" || !CHAIN_ID.test(req.chainId)) return "bad chain id";
@@ -213,6 +255,26 @@ export async function issueGame(secretKey: string, req: GameRequest, now = Date.
   return { round: req.round, started: g.started, seed: gameSeed(secretKey, g), tag: gameTag(secretKey, g) };
 }
 
+/**
+ * Issue chunk `chunk`'s seed once the game has really been played up to the start of chunk - 1: the inputs
+ * that seed binds are those of chunks 0 .. chunk - 2, and at least (chunk - 1) * 15 s must have passed since
+ * the ticket. So the randomness is never more than about one chunk ahead of real play.
+ */
+export function issueChunk(secretKey: string, req: ChunkRequest, now = Date.now()): { chunk: number; seed: number } {
+  const bad = checkGameRequest(req) ?? (!Number.isInteger(req.started) || req.started < 0 ? "bad start time" : null) ?? (!Number.isInteger(req.chunk) || req.chunk < 1 ? "bad chunk" : null) ?? (typeof req.log !== "string" ? "bad input log" : null);
+  if (bad) throw new ClaimError(bad);
+  if (typeof req.tag !== "string" || req.tag !== gameTag(secretKey, req)) throw new ClaimError("bad game ticket");
+  const bound = (req.chunk - 1) * CHUNK_TICKS;
+  let log: number[];
+  try { log = decodeLog(req.log, Math.min(MAX_TICKS, bound)); } catch (e) { throw new ClaimError((e as Error).message); }
+  if (log.length !== bound) throw new ClaimError("the log does not reach the chunk");
+  const elapsed = Math.floor(now / 1000) - req.started;
+  if (elapsed < bound / 60 - CHUNK_SLACK_S) throw new ClaimError("the chunk was asked for sooner than the game can be played");
+  if (elapsed > bound / 60 + PAUSE_ALLOWANCE_S) throw new ClaimError("the game's seed is too old");
+  const digest = chunkDigests(log, req.chunk - 1)[req.chunk - 1]!;
+  return { chunk: req.chunk, seed: chunkSeed(secretKey, req, req.chunk, digest) };
+}
+
 /** Whether a game of `ticks` ticks could have been played between `started` and `now` (seconds). */
 export function checkTiming(started: number, ticks: number, now: number): string | null {
   const elapsed = now - started, playing = ticks / 60;
@@ -222,8 +284,8 @@ export function checkTiming(started: number, ticks: number, now: number): string
   return null;
 }
 
-/** Replays the game under `seed` and returns the reason the claim is wrong, or null when it holds. */
-export function checkClaim(req: AttestRequest, seed: number, log?: number[]): string | null {
+/** Replays the game under `seed` (and its chunk seeds) and returns the reason the claim is wrong, or null when it holds. */
+export function checkClaim(req: AttestRequest, seed: number, log?: number[], chunkSeeds?: readonly number[]): string | null {
   const bad = checkGameRequest(req);
   if (bad) return bad;
   if (!Number.isInteger(req.score) || req.score < 0) return "bad score";
@@ -234,7 +296,7 @@ export function checkClaim(req: AttestRequest, seed: number, log?: number[]): st
   }
   // Exactly one game: it must end on the last input, under the seed that is signed. replay() stops
   // stepping at game over, so a restart smuggled into the log can neither run nor change the seed.
-  const { sim, consumed } = replay(seed, log);
+  const { sim, consumed } = replay(seed, log, chunkSeeds);
   if (sim.phase !== "gameover") return "the game did not end";
   if (consumed !== log.length) return "input after the game ended";
   if (sim.seed !== seed) return "the game changed seed";
@@ -260,7 +322,7 @@ export async function attest(secretKey: string, req: AttestRequest, now = Date.n
     const refusal = await checkEligibility(req, eligibility.networks, eligibility.fetchFn);
     if (refusal) throw new ClaimError(refusal);
   }
-  const reason = checkClaim(req, gameSeed(secretKey, req), log);
+  const reason = checkClaim(req, gameSeed(secretKey, req), log, chunkSeedsFor(secretKey, req, log));
   if (reason) throw new ClaimError(reason);
   const expires = nowS + ATTESTATION_TTL_S;
   const claim: Claim = { chainId: req.chainId, contract: req.contract, player: req.player, score: req.score, expires, round: req.round, started: req.started };

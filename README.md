@@ -58,7 +58,8 @@ A game that starts without a ticket shows FREE PLAY for its first seconds, so no
 whole game expecting it to count. Only implicit accounts (tz addresses) can hold tickets.
 Ticket holders' games are seeded by the verifier: a new, unpredictable seed at most every five
 minutes, and a game cannot be submitted sooner after its seed was issued than it takes to play, so
-nobody can prepare a recording in advance. A game started before a round's deadline can still be
+nobody can prepare a recording in advance. During play the verifier hands out the next 15 seconds of
+randomness as they come, derived from the moves so far. A game started before a round's deadline can still be
 submitted for 10 minutes after it (no tickets are sold meanwhile). In December a game opens the door
 of the day it started, and a door, once claimed, stays claimed even if the token is given away.
 ## Score verification

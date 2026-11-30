@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Sim, decodeInput, decodeLog, encodeInput, encodeLog, replay, type Input } from "./sim";
+import { CHUNK_TICKS, Sim, decodeInput, decodeLog, encodeInput, encodeLog, replay, type Input } from "./sim";
 
 const IDLE: Input = { left: false, right: false, fire: false, start: false };
 
@@ -67,5 +67,45 @@ describe("recording and replay", () => {
     game.step({ ...IDLE, start: true });
     expect(game.log).toEqual([]);
     expect(game.seed).not.toBe(99);
+  });
+});
+
+describe("chunked games", () => {
+  const play = (sim: Sim, ticks: number, seeds?: (k: number) => number) => {
+    for (let t = 0; t < ticks && sim.phase !== "gameover"; t++) {
+      const k = sim.awaitingChunk;
+      if (k !== null) { if (!seeds) return; sim.chunkSeeds[k] = seeds(k); }
+      sim.step({ left: t % 200 < 100, right: t % 200 >= 100, fire: t % 9 === 0, start: false });
+    }
+  };
+
+  it("waits at a chunk boundary until the chunk's seed arrives, then goes on", () => {
+    const sim = new Sim();
+    sim.startGame(42, true);
+    play(sim, CHUNK_TICKS + 50);
+    expect(sim.log.length).toBe(CHUNK_TICKS);
+    expect(sim.awaitingChunk).toBe(1);
+    const tick = sim.tick;
+    sim.step({ left: false, right: false, fire: true, start: false });
+    expect(sim.tick).toBe(tick);                     // no step without the seed
+    sim.chunkSeeds[1] = 7;
+    play(sim, 50);
+    expect(sim.log.length).toBe(CHUNK_TICKS + 50);
+  });
+
+  it("replays exactly with the same chunk seeds, and differently with others", () => {
+    const sim = new Sim();
+    sim.startGame(42, true);
+    play(sim, 60_000, (k) => k * 1000 + 1);
+    expect(sim.phase).toBe("gameover");
+    expect(sim.log.length).toBeGreaterThan(CHUNK_TICKS);
+    const seeds = sim.chunkSeeds;
+    const same = replay(42, sim.log, seeds);
+    expect(same.sim.score).toBe(sim.score);
+    expect(same.consumed).toBe(sim.log.length);
+    const other = replay(42, sim.log, seeds.map((s) => s + 1));
+    expect(other.sim.score !== sim.score || other.consumed !== sim.log.length || other.sim.tick !== sim.tick).toBe(true);
+    // Without the seeds the replay stops at the first boundary.
+    expect(replay(42, sim.log, []).consumed).toBe(CHUNK_TICKS);
   });
 });

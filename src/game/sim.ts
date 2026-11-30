@@ -99,6 +99,14 @@ function createBunkers(): Bunker[] {
   return bunkers;
 }
 
+/**
+ * A staked game's randomness is revealed a chunk at a time: every CHUNK_TICKS ticks (15 s) the generator
+ * is reseeded with a seed the verifier issues during play, derived from the inputs recorded up to the end
+ * of the chunk before last (verifier/attest.ts chunkSeed). Nobody can know a game's bombs and saucers more
+ * than about a chunk ahead, and changing an earlier input changes everything after it.
+ */
+export const CHUNK_TICKS = 900;
+
 export class Sim {
   phase: Phase = "intro";
   score = 0;
@@ -124,8 +132,12 @@ export class Sim {
   nextLife = EXTRA_LIFE_EVERY;
   /** Seed of the current game. The generator restarts from it in startGame, so a recorded game replays exactly. */
   seed = 0;
-  /** Asked at every game start for the seed the chain prescribes (one per round or Advent day for ticket holders); null = random. */
+  /** Asked at every game start for the verifier's seed (ticket holders); null = a random seed and an unchunked game. */
   seedProvider: (() => number | null) | null = null;
+  /** Whether this game reseeds every CHUNK_TICKS from `chunkSeeds` (staked games; see CHUNK_TICKS). */
+  chunked = false;
+  /** chunkSeeds[k] seeds chunk k (k >= 1; chunk 0 runs on `seed`), filled in as the verifier issues them. */
+  chunkSeeds: number[] = [];
   /** The current game's inputs, one code per tick (encodeInput), from startGame until gameover. */
   log: number[] = [];
   private recording = false;
@@ -170,9 +182,17 @@ export class Sim {
     return { x: this.bank.x, y: BANK_Y, w: BANK_SIZE.w * PX, h: BANK_SIZE.h * PX };
   }
 
-  startGame(seed = this.seedProvider?.() ?? randomSeed()): void {
+  /** With no arguments, asks `seedProvider`: a provided seed makes a chunked game, none a random unchunked one. */
+  startGame(seed?: number, chunked = false): void {
+    if (seed === undefined) {
+      const provided = this.seedProvider?.() ?? null;
+      seed = provided ?? randomSeed();
+      chunked = provided !== null;
+    }
     this.seed = seed;
     this.prng = seed | 0;
+    this.chunked = chunked;
+    this.chunkSeeds = [];
     this.log = [];
     this.recording = true;
     this.score = 0;
@@ -200,7 +220,17 @@ export class Sim {
     this.phase = "playing";
   }
 
+  /** The chunk whose seed the game needs before it can take another step, or null. */
+  get awaitingChunk(): number | null {
+    if (!this.chunked || !this.recording || this.log.length === 0 || this.log.length % CHUNK_TICKS !== 0) return null;
+    const k = this.log.length / CHUNK_TICKS;
+    return this.chunkSeeds[k] === undefined ? k : null;
+  }
+
   step(input: Input): void {
+    // A chunked game cannot go on without the next chunk's seed: the caller waits (Game shows it).
+    if (this.awaitingChunk !== null) return;
+    if (this.chunked && this.recording && this.log.length > 0 && this.log.length % CHUNK_TICKS === 0) this.prng = this.chunkSeeds[this.log.length / CHUNK_TICKS]! | 0;
     this.tick++;
     if (this.recording) this.log.push(encodeInput(input));
     switch (this.phase) {
@@ -491,11 +521,13 @@ export function decodeLog(text: string, maxTicks = 1_000_000): number[] {
  * input hidden in the log cannot begin a second game under another seed; `consumed` says how many
  * inputs were used, and a verifier requires it to equal the log length (no input after the end).
  */
-export function replay(seed: number, log: readonly number[]): { sim: Sim; consumed: number } {
+export function replay(seed: number, log: readonly number[], chunkSeeds?: readonly number[]): { sim: Sim; consumed: number } {
   const sim = new Sim();
-  sim.startGame(seed);
+  sim.startGame(seed, chunkSeeds !== undefined);
+  if (chunkSeeds) sim.chunkSeeds = [...chunkSeeds];
   let consumed = 0;
   for (const code of log) {
+    if (sim.awaitingChunk !== null) break;   // a chunk seed missing: the replay cannot go on
     sim.step(decodeInput(code));
     consumed++;
     if (sim.phase === "gameover") break;

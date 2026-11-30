@@ -302,7 +302,11 @@ the contract), and
 `src/game/sim.ts` is deterministic given its seed (`Sim.seed`, a mulberry32 generator
 restarted in `startGame`) and the input on each tick, which it records in `Sim.log` from
 `startGame` to game over (`encodeInput` packs left/right/fire/start into one code;
-`encodeLog`/`decodeLog` are the run-length text form; `replay(seed, log)` rebuilds the game).
+`encodeLog`/`decodeLog` are the run-length text form; `replay(seed, log, chunkSeeds?)` rebuilds the game).
+Staked games are chunked (`Sim.chunked`): every `CHUNK_TICKS` (900 ticks, 15 s) the generator is
+reseeded from `Sim.chunkSeeds[k]`, which the verifier issues during play (`POST /chunk`, below);
+`Sim.awaitingChunk` names a chunk whose seed has not arrived, `step()` does nothing until it has, and
+the renderer shows WAITING FOR THE VERIFIER. Free play is unchunked.
 Seeds come from the verifier. `POST /game {chainId, contract, player, round}` (after the eligibility
 check below) answers `{round, started, seed, tag}`: `started` is the time of issue (unix seconds),
 `seed` a keyed Blake2b of (chain, contract, player, round, `started` / 300) under a key derived from the
@@ -311,7 +315,14 @@ most one new seed per 5 minutes (asking again in the bucket gives the same seed)
 verifier's MAC over `started` (`gameTag`), so the request cannot move it. `main.ts` keeps a ticket
 ready (`fetchNextGame`: fetched ahead because game starts are synchronous, refreshed every 4 minutes,
 at every game start and when the round changes, with a 30 s back-off after a refusal) and installs
-`nextSeed()` as `Sim.seedProvider`; the HUD says STAKED only for a game started with it. The finished
+`nextSeed()` as `Sim.seedProvider`; the HUD says STAKED only for a game started with it. During play,
+`feedChunks()` (every 500 ms) asks `POST /chunk {…ticket, chunk: k, log}` for chunk k as soon as the
+game reaches the start of chunk k - 1, sending the inputs up to there: the seed is a keyed Blake2b of
+the ticket, k, and a chained digest of those inputs (`chunkSeed`, `chunkDigests`), so the randomness
+is never known more than about a chunk ahead of real play and changing an earlier input changes all
+that follows. The verifier answers only once (k - 1) * 15 s (less 2 s) have passed since the ticket
+(`issueChunk`), and at most `ASKS_PER_CHUNK` (3) times per game and chunk per hour. At attestation it
+recomputes every chunk seed from the log (`chunkSeedsFor`) and replays with them. The finished
 game is `pendingGame = {ticket, log}`; on "Submit score" or "Claim door" it POSTs `{chainId, contract,
 player, score, round, started, tag, log}` to `/attest` (`src/chain/verifier.ts`). The verifier
 (`verifier/attest.ts`) checks the format and the tag, then the timing (`checkTiming`): a game of N
@@ -326,10 +337,10 @@ a restart hidden in a recording cannot run under another seed), checks it ended 
 signs `PACK (pair (pair chain_id contract) (pair (pair player score) (pair expires (pair round
 started))))` with its key: `expires` 15 minutes out, `round` from the ticket (the contract packs its
 own, so a stale proof fails). The contract checks the signature against its `verifier` key.
-Both POSTs count against a per-client limit first (`REQUESTS_PER_MINUTE`, 20, in `verifier/http.ts`;
+All POSTs count against a per-client limit first (`REQUESTS_PER_MINUTE`, 60, in `verifier/http.ts`;
 IPv6 clients by their /64; 429 "too many requests"), kept in the DynamoDB table
 `tezinvaders-verifier-limits` (`LIMITS_TABLE`, `DynamoLimiter` in `verifier/lambda.ts`, one item per
-client and minute, TTL-expired) or in memory for the plain
+key and window, TTL-expired) or in memory for the plain
 server; the Lambda has reserved concurrency 30 and its invoke permission is limited to calls through
 the function URL.
 `verifier/server.ts` is a plain Node server, `verifier/lambda.ts` the same behind a Lambda

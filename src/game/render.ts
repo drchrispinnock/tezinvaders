@@ -104,6 +104,7 @@ export class Renderer {
 
     if (sim.phase === "gameover") this.overlay("GAME OVER", `SCORE ${sim.score}  ·  ENTER TO RETRY`);
     else if (sim.phase === "wave") this.overlay(`WAVE ${sim.wave} CLEARED`, "THE FIAT REGROUP…");
+    else if (sim.awaitingChunk !== null) this.overlay("WAITING FOR THE VERIFIER", "THE NEXT 15 SECONDS ARE ON THEIR WAY");
     // The first three seconds of a free-play game say so, drawn last so nothing covers it.
     if (!staked && (sim.phase === "playing" || sim.phase === "respawn") && sim.log.length < 180) this.freePlayNotice(sim.log.length);
   }

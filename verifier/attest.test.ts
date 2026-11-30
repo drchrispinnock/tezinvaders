@@ -2,8 +2,8 @@ import utils from "@tezos-x/octez.js-utils";
 const { verifySignature } = utils;
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { Sim, encodeLog, type Input } from "../src/game/sim";
-import { ATTESTATION_TTL_S, GAME_BUCKET_S, attest, attestationBytes, checkClaim, checkTiming, gameSeed, gameTag, issueGame, signClaim, verifierPublicKey, type AttestRequest } from "./attest";
+import { CHUNK_TICKS, Sim, decodeLog, encodeLog, type Input } from "../src/game/sim";
+import { ATTESTATION_TTL_S, GAME_BUCKET_S, attest, chunkSeedsFor, issueChunk, attestationBytes, checkClaim, checkTiming, gameSeed, gameTag, issueGame, signClaim, verifierPublicKey, type AttestRequest } from "./attest";
 import { MemoryLimiter, clientKey, handle, keyFor, keysFromEnv, keysFromJson } from "./http";
 
 // A throwaway key made with verifier/keygen.ts.
@@ -12,10 +12,13 @@ const CHAIN = "NetXynUjJNZm7wi";
 const KT = "KT1Ef9JmLVJNxbm8rezpAJ8cxX78V3yLFMSs";
 const TZ = "tz1hr6Dvx4i686RFishFTWPeby949bjrV9KF";
 
-function game(seed: number): { seed: number; log: string; score: number; ticks: number } {
+/** A scripted game; with `chunk`, a staked one that asks for each chunk seed as the page does. */
+function game(seed: number, chunk?: (k: number, prefix: number[]) => number): { seed: number; log: string; score: number; ticks: number } {
   const sim = new Sim();
-  sim.startGame(seed);
+  sim.startGame(seed, chunk !== undefined);
   for (let t = 0; t < 60_000 && sim.phase !== "gameover"; t++) {
+    const k = sim.awaitingChunk;
+    if (k !== null) sim.chunkSeeds[k] = chunk!(k, sim.log.slice(0, (k - 1) * CHUNK_TICKS));
     const phase = Math.floor(t / 90) % 4;
     sim.step({ left: phase === 1, right: phase === 3, fire: t % 7 === 0, start: false } satisfies Input);
   }
@@ -26,7 +29,8 @@ const T0 = 1_700_000_000_000;
 /** The verifier issues a seed at T0, the game is played with it, and the request comes in real time after. */
 async function played(round = 3, player = TZ, chainId = CHAIN) {
   const ticket = await issueGame(SK, { chainId, contract: KT, player, round }, T0);
-  const g = game(ticket.seed);
+  // Each chunk is asked for in real time: as the game reaches the start of the chunk before.
+  const g = game(ticket.seed, (k, prefix) => issueChunk(SK, { chainId, contract: KT, player, round, started: ticket.started, tag: ticket.tag, chunk: k, log: encodeLog(prefix) }, T0 + Math.ceil(prefix.length / 60) * 1000).seed);
   const req: AttestRequest = { chainId, contract: KT, player, score: g.score, round, started: ticket.started, tag: ticket.tag, log: g.log };
   return { g, ticket, req, at: T0 + Math.ceil(g.ticks / 60) * 1000 + 5_000 };
 }
@@ -56,12 +60,15 @@ describe("attestation", () => {
     const claim = { chainId: CHAIN, contract: KT, player: TZ, score: g.score, expires: a.expires, round: 3, started: req.started };
     expect(verifySignature(attestationBytes(claim), a.verifier, a.proof)).toBe(true);
     expect(verifySignature(attestationBytes({ ...claim, round: 4 }), a.verifier, a.proof)).toBe(false);
-    expect(checkClaim(req, g.seed)).toBeNull();
+    const chunks = chunkSeedsFor(SK, req, decodeLog(req.log));
+    expect(g.ticks).toBeGreaterThan(CHUNK_TICKS);   // the scripted game crosses at least one chunk
+    expect(checkClaim(req, g.seed, undefined, chunks)).toBeNull();
+    expect(checkClaim(req, g.seed)).not.toBeNull();   // the same inputs without the chunk seeds play out differently
     expect(checkClaim({ ...req, round: 0 }, g.seed)).toBe("bad round");
     expect(checkClaim({ ...req, player: "KT1Ef9JmLVJNxbm8rezpAJ8cxX78V3yLFMSs" }, g.seed)).toBe("bad player address");
-    expect(checkClaim({ ...req, score: g.score + 10 }, g.seed)).toMatch(/replay scored/);
+    expect(checkClaim({ ...req, score: g.score + 10 }, g.seed, undefined, chunks)).toMatch(/replay scored/);
     expect(checkClaim(req, g.seed + 1)).not.toBeNull();
-    expect(checkClaim({ ...req, log: g.log.replace(/,[^,]*$/, "") }, g.seed)).toMatch(/did not end|replay scored/);
+    expect(checkClaim({ ...req, log: g.log.replace(/,[^,]*$/, "") }, g.seed, undefined, chunks)).toMatch(/did not end|replay scored/);
     await expect(attest(SK, { ...req, score: 1 }, at)).rejects.toThrow(/replay scored/);
   });
 });
@@ -91,6 +98,28 @@ describe("game seeds", () => {
     expect(checkTiming(100, 60 * 60, 100 + 50)).toBeNull();
     expect(checkTiming(100, 60, 99)).toMatch(/future/);
     expect(g.ticks).toBeGreaterThan(600);
+  });
+});
+
+describe("chunk seeds", () => {
+  const who = { chainId: CHAIN, contract: KT, player: TZ, round: 3 };
+  it("are issued only once the game has been played that far, and depend on how it was played", async () => {
+    const t = await issueGame(SK, who, T0);
+    const ask = (chunk: number, log: string, at: number) => issueChunk(SK, { ...who, started: t.started, tag: t.tag, chunk, log }, at);
+    const c1 = ask(1, "", T0).seed;                                   // chunk 1 binds nothing: available at once
+    expect(() => ask(2, "0*900", T0)).toThrow("sooner than the game can be played");
+    expect(ask(2, "0*900", T0 + 15_000).seed).not.toBe(c1);
+    expect(ask(2, "0*900", T0 + 15_000).seed).not.toBe(ask(2, "4*900", T0 + 15_000).seed);   // other inputs, another future
+    expect(() => ask(2, "0*899", T0 + 15_000)).toThrow("does not reach the chunk");
+    expect(() => ask(2, "0*901", T0 + 15_000)).toThrow();
+    expect(() => issueChunk(SK, { ...who, started: t.started - 60, tag: t.tag, chunk: 1, log: "" }, T0)).toThrow("bad game ticket");
+    expect(() => ask(3, "0*1800", T0 + 20 * 3600_000)).toThrow("too old");
+  });
+
+  it("are the ones the verifier recomputes from the log at attestation", async () => {
+    const { req, g } = await played();
+    const seeds = chunkSeedsFor(SK, req, decodeLog(req.log));
+    expect(seeds.length - 1).toBe(Math.ceil(g.ticks / CHUNK_TICKS) - 1);
   });
 });
 
@@ -138,9 +167,10 @@ describe("one game per recording", () => {
     // random seed, so repeated requests eventually matched a lucky score.
     const { req, g } = await played(1);
     const log = `${g.log},0*20000,8*1,${g.log}`;
-    for (let i = 0; i < 5; i++) expect(checkClaim({ ...req, log }, g.seed)).toBe("input after the game ended");
-    expect(checkClaim({ ...req, log: `${g.log},0*3` }, g.seed)).toBe("input after the game ended");
-    expect(checkClaim(req, g.seed)).toBeNull();
+    const chunks = (l: string) => chunkSeedsFor(SK, req, decodeLog(l, 1e7));
+    for (let i = 0; i < 5; i++) expect(checkClaim({ ...req, log }, g.seed, undefined, chunks(log))).toBe("input after the game ended");
+    expect(checkClaim({ ...req, log: `${g.log},0*3` }, g.seed, undefined, chunks(`${g.log},0*3`))).toBe("input after the game ended");
+    expect(checkClaim(req, g.seed, undefined, chunks(g.log))).toBeNull();
   });
 });
 

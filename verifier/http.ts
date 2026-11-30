@@ -1,12 +1,13 @@
 // HTTP handling shared by the plain Node server and the Lambda handler:
 //   POST /game    GameRequest   -> GameTicket (the seed for a ticket holder's next game)
+//   POST /chunk   ChunkRequest  -> { chunk, seed } (the next 15 s of a staked game's randomness, during play)
 //   POST /attest  AttestRequest -> Attestation (a replayed game's signed score)
 //   GET  /key                   -> the public keys and the simulation fingerprint
 // Errors answer { error }. Both POSTs count against a per-client limit first (Limiter), so one caller
 // cannot occupy the verifier's few concurrent executions.
 
 import networks from "../src/chain/networks.json" with { type: "json" };
-import { ClaimError, attest, issueGame, verifierPublicKey, type AttestRequest, type GameRequest, type KnownNetwork } from "./attest.ts";
+import { ClaimError, attest, issueChunk, issueGame, verifierPublicKey, type AttestRequest, type ChunkRequest, type GameRequest, type KnownNetwork } from "./attest.ts";
 import { simFingerprint } from "../src/game/fingerprint.ts";
 
 /** The contracts the verifier attests for: every configured network with an address. */
@@ -31,22 +32,28 @@ export interface VerifierKeys { default: string; byChain: Record<string, string>
 
 export const keyFor = (keys: VerifierKeys, chainId: string): string => keys.byChain[chainId] ?? keys.default;
 
-/** Requests one client may make per minute (seed requests and attestations together). */
-export const REQUESTS_PER_MINUTE = 20;
+/** Requests one client may make per minute (game seeds, chunk seeds every 15 s of play, attestations). */
+export const REQUESTS_PER_MINUTE = 60;
+/**
+ * Times one chunk of one game may be asked for per hour: enough for retries, too few to try many
+ * alternative histories and pick the friendliest future.
+ */
+export const ASKS_PER_CHUNK = 3;
 
-/** Counts requests per key per minute; false once the key is over `limit`. */
-export interface Limiter { take(key: string, limit: number): Promise<boolean> }
+/** Counts requests per key in fixed windows of `windowS` seconds; false once the key is over `limit`. */
+export interface Limiter { take(key: string, limit: number, windowS?: number): Promise<boolean> }
 
 /** In-process limiter for the plain server (one process sees every request). */
 export class MemoryLimiter implements Limiter {
-  private counts = new Map<string, number>();
-  private minute = 0;
-  async take(key: string, limit: number): Promise<boolean> {
-    const minute = Math.floor(Date.now() / 60_000);
-    if (minute !== this.minute) { this.counts.clear(); this.minute = minute; }
-    const n = (this.counts.get(key) ?? 0) + 1;
-    this.counts.set(key, n);
-    return n <= limit;
+  private counts = new Map<string, { n: number; until: number }>();
+  async take(key: string, limit: number, windowS = 60): Promise<boolean> {
+    const now = Date.now(), window = Math.floor(now / 1000 / windowS);
+    const k = `${key}#${windowS}#${window}`;
+    const entry = this.counts.get(k) ?? { n: 0, until: (window + 1) * windowS * 1000 };
+    entry.n++;
+    this.counts.set(k, entry);
+    if (this.counts.size > 10_000) for (const [key2, e] of this.counts) if (e.until < now) this.counts.delete(key2);
+    return entry.n <= limit;
   }
 }
 
@@ -71,16 +78,19 @@ export async function handle(method: string, path: string, body: string, keys: V
     // sim: the fingerprint of the simulation this verifier replays with; the site compares it with its own.
     return { status: 200, body: JSON.stringify({ verifier: verifiers.default, verifiers, sim: simFingerprint() }) };
   }
-  if (method !== "POST" || (path !== "/attest" && path !== "/game")) return error(404, "not found");
+  if (method !== "POST" || (path !== "/attest" && path !== "/game" && path !== "/chunk")) return error(404, "not found");
   if (body.length > MAX_BODY_BYTES) return error(413, "request too large");
   if (client && !(await client.limiter.take(clientKey(client.ip), REQUESTS_PER_MINUTE))) return error(429, "too many requests");
-  let req: AttestRequest & GameRequest;
-  try { req = JSON.parse(body) as AttestRequest & GameRequest; } catch { return error(400, "bad JSON"); }
+  let req: AttestRequest & GameRequest & ChunkRequest;
+  try { req = JSON.parse(body) as AttestRequest & GameRequest & ChunkRequest; } catch { return error(400, "bad JSON"); }
   if (typeof req !== "object" || req === null || typeof req.chainId !== "string") return error(400, "bad request");
   const eligibility = { networks: KNOWN, fetchFn: fetch };
   try {
     const key = keyFor(keys, req.chainId);
-    const result = path === "/game" ? await issueGame(key, req, Date.now(), eligibility) : await attest(key, req, Date.now(), eligibility);
+    if (path === "/chunk" && client && !(await client.limiter.take(`chunk:${String(req.tag).slice(0, 32)}:${Number(req.chunk) | 0}`, ASKS_PER_CHUNK, 3600))) return error(429, "too many requests for this chunk");
+    const result = path === "/game" ? await issueGame(key, req, Date.now(), eligibility)
+      : path === "/chunk" ? issueChunk(key, req, Date.now())
+      : await attest(key, req, Date.now(), eligibility);
     return { status: 200, body: JSON.stringify(result) };
   } catch (e) {
     if (e instanceof ClaimError) return error(422, e.message);

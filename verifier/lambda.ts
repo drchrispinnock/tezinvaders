@@ -14,22 +14,22 @@ interface Event { requestContext: { http: { method: string; path: string; source
 
 /**
  * Request counts in the DynamoDB table named by LIMITS_TABLE (partition key `k`, TTL attribute `ttl`), shared
- * by every concurrent execution: one item per key and minute, incremented while under the limit. If the table
+ * by every concurrent execution: one item per key and window, incremented while under the limit. If the table
  * cannot be reached the request goes through (the limiter protects capacity; it must not take the verifier down).
  */
 class DynamoLimiter implements Limiter {
   private db = new DynamoDBClient({});
   constructor(private table: string) {}
-  async take(key: string, limit: number): Promise<boolean> {
-    const minute = Math.floor(Date.now() / 60_000);
+  async take(key: string, limit: number, windowS = 60): Promise<boolean> {
+    const window = Math.floor(Date.now() / 1000 / windowS);
     try {
       await this.db.send(new UpdateItemCommand({
         TableName: this.table,
-        Key: { k: { S: `${key}#${minute}` } },
+        Key: { k: { S: `${key}#${windowS}#${window}` } },
         UpdateExpression: "ADD n :one SET #ttl = if_not_exists(#ttl, :ttl)",
         ConditionExpression: "attribute_not_exists(n) OR n < :limit",
         ExpressionAttributeNames: { "#ttl": "ttl" },
-        ExpressionAttributeValues: { ":one": { N: "1" }, ":limit": { N: String(limit) }, ":ttl": { N: String((minute + 2) * 60) } },
+        ExpressionAttributeValues: { ":one": { N: "1" }, ":limit": { N: String(limit) }, ":ttl": { N: String((window + 2) * windowS) } },
       }));
       return true;
     } catch (e) {

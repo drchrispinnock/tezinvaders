@@ -2,9 +2,9 @@ import "./polyfills";
 import { DEFAULT_NETWORK, NETWORKS, config, hasContract, networkFromPath, pathFor } from "./chain/config";
 import { buyTicket, claimAdvent, endRound, readPlayer, readStorage, setRoundLength, submitScore, type GameStorage } from "./chain/contract";
 import { mergeLeader, operationStatus, readAllTime, readChampions, readLeaderboard, readTokenIds, resolveAliases } from "./chain/tzkt";
-import { VerifierError, requestAttestation, requestGame, type GameTicket } from "./chain/verifier";
+import { VerifierError, requestAttestation, requestChunk, requestGame, type GameTicket } from "./chain/verifier";
 import { ContractMismatch } from "./chain/pin";
-import { encodeLog } from "./game/sim";
+import { CHUNK_TICKS, encodeLog } from "./game/sim";
 import { adventDay } from "./chain/advent";
 import { BADGES } from "./chain/badges";
 import { Wallet } from "./chain/wallet";
@@ -102,6 +102,35 @@ async function fetchNextGame(force = false): Promise<void> {
   }
   refreshPanel();
 }
+
+let chunkInFlight = false;
+let chunkRetryAt = 0;
+
+/**
+ * Keep a staked game supplied with chunk seeds: chunk k can be asked for once the game reaches the start of
+ * chunk k - 1, and is needed at the start of chunk k, so a normal connection never makes the game wait
+ * (when it does, the game shows WAITING FOR THE VERIFIER until the seed arrives).
+ */
+async function feedChunks(): Promise<void> {
+  const sim = game.sim, ticket = playing, me = state.address;
+  if (!ticket || !me || !sim.chunked || sim.phase === "gameover" || chunkInFlight || Date.now() < chunkRetryAt) return;
+  let k = 1;
+  while (sim.chunkSeeds[k] !== undefined) k++;
+  const bound = (k - 1) * CHUNK_TICKS;
+  if (sim.log.length < bound) return;
+  chunkInFlight = true;
+  try {
+    const seed = await requestChunk(me, ticket, k, encodeLog(sim.log.slice(0, bound)));
+    if (playing === ticket && sim.chunked) sim.chunkSeeds[k] = seed;
+  } catch (err) {
+    chunkRetryAt = Date.now() + 3_000;
+    console.warn(`chunk ${k} seed`, err);
+    if (sim.awaitingChunk !== null) setStatus(`Waiting for the verifier: ${describe(err)}`, true);
+  } finally {
+    chunkInFlight = false;
+  }
+}
+setInterval(() => void feedChunks(), 500);
 
 /** The seed for a game starting now: the verifier's for a ticket holder, else null (a random seed; free play). */
 function nextSeed(): number | null {

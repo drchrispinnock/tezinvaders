@@ -3,7 +3,7 @@
 // built with, so a verifier bundled from a different sim.ts or sprites.ts shows up as a different
 // value (GET /key returns it) before a player is told their replay "scored X, not Y".
 
-import { Sim } from "./sim.ts";
+import { CHUNK_TICKS, Sim } from "./sim.ts";
 
 const GAMES = [0x7e2_1a5, 0xc0ffee, 0x1234_5678];
 const MAX_TICKS = 20_000;
@@ -23,9 +23,12 @@ let cached: string | null = null;
 export function simFingerprint(): string {
   if (cached) return cached;
   let h = 0x811c9dc5;
-  for (const seed of GAMES) {
+  for (const [i, seed] of GAMES.entries()) {
     const sim = new Sim();
-    sim.startGame(seed);
+    // The last game is chunked (reseeded every CHUNK_TICKS, as staked games are), with made-up chunk seeds.
+    const chunked = i === GAMES.length - 1;
+    sim.startGame(seed, chunked);
+    if (chunked) sim.chunkSeeds = Array.from({ length: Math.ceil(MAX_TICKS / CHUNK_TICKS) + 1 }, (_, k) => (Math.imul(seed, 31) + Math.imul(k, 0x9e3779b9)) >>> 0);
     let script = seed >>> 0;
     for (let t = 0; t < MAX_TICKS && sim.phase !== "gameover"; t++) {
       // A deterministic, wandering player: an LCG picks a direction every 24 ticks and fires often.

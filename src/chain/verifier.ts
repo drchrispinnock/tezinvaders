@@ -68,6 +68,24 @@ export async function verifierSim(fetchFn: typeof fetch = fetch): Promise<string
   } catch { return null; }
 }
 
+/**
+ * The seed of chunk `chunk` of a staked game, binding `prefix` (encodeLog of the inputs up to the start of
+ * chunk - 1). The verifier answers only once that much of the game can really have been played.
+ */
+export async function requestChunk(player: string, ticket: GameTicket, chunk: number, prefix: string, fetchFn: typeof fetch = fetch): Promise<number> {
+  if (!config.verifierUrl) throw new Error("no score verifier configured");
+  const res = await fetchFn(`${config.verifierUrl}/chunk`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chainId: config.chainId, contract: config.contractAddress, player, round: ticket.round, started: ticket.started, tag: ticket.tag, chunk, log: prefix }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const body = (await res.json().catch(() => ({}))) as { chunk?: unknown; seed?: unknown; error?: string };
+  if (!res.ok) throw new VerifierError(verifierReason(body.error, res.status));
+  if (body.chunk !== chunk || !Number.isInteger(body.seed) || (body.seed as number) < 0 || (body.seed as number) > 0xffffffff) throw new Error("bad verifier answer");
+  return body.seed as number;
+}
+
 /** An attestation for a game played with a verifier-issued seed, for the round its ticket names. */
 export async function requestAttestation(player: string, score: number, game: GameRecord, fetchFn: typeof fetch = fetch): Promise<Attestation> {
   if (!config.verifierUrl) throw new Error("no score verifier configured");
