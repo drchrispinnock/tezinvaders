@@ -26,9 +26,9 @@
   },
   "dependencies": {
     "@noble/hashes": "^2.4.0",
-    "@tezos-x/octez.connect-sdk": "^5.0.4",
-    "@tezos-x/octez.js": "^25.0.0",
-    "@tezos-x/octez.js-dapp-wallet": "^25.0.0",
+    "@tezos-x/octez.connect-sdk": "^5.0.5",
+    "@tezos-x/octez.js": "^25.1.0-rc.1",
+    "@tezos-x/octez.js-dapp-wallet": "^25.1.0-rc.1",
     "buffer": "^6.0.3"
   }
 }
