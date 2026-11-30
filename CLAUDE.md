@@ -364,8 +364,11 @@ ML-DSA-44 one). `GET /key` lists them all, plus `sim`, the fingerprint of the si
 replays with (`src/game/fingerprint.ts`: fixed scripted games hashed as they run); when a replay
 scores differently the site compares it with its own and says the verifier is out of date.
 `MAX_TICKS` allows games up to 10 hours. The site's Content-Security-Policy (set on the CloudFront
-response-headers policy `tezinvaders-site-headers`, mirrored in `deploy/aws-site.yml`) allows scripts
-only from the site; connections stay open to any https/wss host for Octez Connect's relays. After an
+response-headers policy `tezinvaders-site-headers`, mirrored in `deploy/aws-site.yml`) allows scripts,
+styles and fonts only from the site; connections stay open to any https/wss host for Octez Connect's
+relays. The pixel font (Press Start 2P, OFL) is served from `public/fonts/`, not Google Fonts. The
+privacy notice is `public/privacy.html`, linked from the panel's foot; keep it in step with what the
+site and verifier collect (the verifier's CloudWatch logs are kept 30 days). After an
 operation the node confirmed, `main.ts` asks TzKT too (`operationStatus`) and says so if TzKT reports
 it failed or has not indexed it after half a minute. Aliases always show the address's last four
 characters, so a borrowed TzKT name cannot pass for another account.

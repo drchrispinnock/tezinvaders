@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TezInvaders · Privacy</title>
+  <link rel="icon" type="image/svg+xml" href="/tezos.svg" />
+  <style>
+    @font-face { font-family: "Press Start 2P"; src: url("/fonts/PressStart2P-Regular.ttf") format("truetype"); font-display: swap; }
+    :root { color-scheme: dark; }
+    body { margin: 0; background: #05070f; color: #d7dcef; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { max-width: 720px; margin: 0 auto; padding: 32px 16px 64px; }
+    h1, h2 { font-family: "Press Start 2P", ui-monospace, monospace; color: #ffd23f; line-height: 1.5; }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    h2 { font-size: 12px; margin: 32px 0 8px; }
+    a { color: #6fb1ff; }
+    .muted { color: #7f88a8; }
+    .key { border-left: 3px solid #ffd23f; padding: 4px 0 4px 12px; }
+    li { margin: 4px 0; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Privacy</h1>
+  <p class="muted">Last updated: [DATE]</p>
+
+  <p class="key"><strong>In short:</strong> TezInvaders is free to play. There are no accounts, no cookies, no analytics and no
+  advertising. To play for the leaderboard you connect a Tezos wallet, and your wallet address and results are recorded on a
+  public blockchain, permanently.</p>
+
+  <h2>Who is responsible</h2>
+  <p>TezInvaders (tezinvaders.xyz) is run by [YOUR NAME], an individual based in the United Kingdom, who is the controller of
+  the personal data described here. Contact: [CONTACT EMAIL].</p>
+  <p>The UK GDPR and the Data Protection Act 2018 apply. Where the EU GDPR applies to visitors in the European Union, the same
+  practices and rights apply to them.</p>
+
+  <h2>What is processed, and why</h2>
+  <p><strong>Your wallet address and game results, on the blockchain.</strong> When you join a round, submit a score or claim a
+  token, your wallet sends a transaction to the game's smart contract. Your wallet address, your scores, and the badges, Advent
+  doors and Round Champion tokens you earn are then stored on the Tezos blockchain (or on Etherlink, for the Tezos X version).
+  Blockchains are public and permanent: anyone can see this data, and <strong>no one, including us, can change or delete
+  it</strong>. Please bear this in mind before connecting a wallet. Legal basis: providing the game you ask to play
+  (performance of a contract).</p>
+  <p><strong>Your game recording, sent to the score verifier.</strong> To check a score, the site sends our verifier, a
+  service hosted on Amazon Web Services, your wallet address, the network and round, your score, and a recording of your game's
+  keyboard or touch inputs. During a game it also sends the inputs so far, every 15 seconds, to receive the game's next random
+  seed. The verifier checks with TzKT and blockchain nodes that your address has joined the round, replays the game, signs the
+  result and keeps nothing: recordings are not stored. Its logs record only which kind of request was made and whether it
+  succeeded, without your address, your IP address or the recording, and are deleted after 30 days. Legal basis: performance of
+  a contract.</p>
+  <p><strong>Your IP address, briefly.</strong> To stop the verifier being flooded, it counts requests per IP address (for IPv6,
+  per network prefix) and per game, in a database that deletes each count automatically, normally within a few hours and at
+  most two days. Legal basis: our legitimate interest in keeping the service available and fair.</p>
+  <p><strong>On your device.</strong> The site stores your sound on/off choice in your browser, and the wallet connection
+  software (Octez Connect) stores your wallet pairing there so you stay connected. Neither is sent to us. Clearing the site's
+  data in your browser removes both.</p>
+  <p>The verifier decides automatically whether a recorded game really produced the score claimed. This only determines
+  whether a score is accepted for the leaderboard; it has no legal or similarly significant effect on you.</p>
+
+  <h2>Other services your browser contacts</h2>
+  <p>These services receive your IP address and the requests your browser makes to them, under their own privacy policies:</p>
+  <ul>
+    <li><strong>Amazon Web Services</strong> (CloudFront, Lambda, DynamoDB; USA): hosting the site and the score verifier.</li>
+    <li><strong>Tezos and Etherlink nodes</strong> (for example teztnets.com, tzkt.io, octez.io and
+      nomadic-labs.com): reading the blockchain.</li>
+    <li><strong>TzKT</strong> (api.tzkt.io, services.tzkt.io): leaderboards, account names and avatar images. Links to
+      accounts open tzkt.io.</li>
+    <li><strong>Octez Connect relay servers</strong>: used only while you pair a wallet, to pass messages between the site and
+      your wallet.</li>
+    <li><strong>Your wallet app</strong> (for example Temple, Kukai or Umami), under its own terms.</li>
+  </ul>
+  <p>Some of these are outside the UK, including in the USA. Transfers rely on the UK–US data bridge or on standard contractual
+  clauses with the UK addendum, as applicable to each provider.</p>
+
+  <h2>Your rights</h2>
+  <p>You can ask for access to, correction or deletion of, or a copy of the personal data held about you, and object to or ask
+  to restrict its processing, by writing to [CONTACT EMAIL]. In practice almost nothing is held beyond the short-lived request
+  counts above, and data on the blockchain cannot be corrected or deleted by anyone. You can complain to the Information
+  Commissioner's Office (<a href="https://ico.org.uk/make-a-complaint/">ico.org.uk</a>) or, in the EU, to your local data
+  protection authority.</p>
+
+  <h2>Children</h2>
+  <p>TezInvaders is not intended for children under 13.</p>
+
+  <h2>Changes</h2>
+  <p>Any changes will be posted on this page, with a new date at the top.</p>
+
+  <p><a href="/">Back to the game</a></p>
+</main>
+</body>
+</html>

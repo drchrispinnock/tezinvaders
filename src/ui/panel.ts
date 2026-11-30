@@ -231,7 +231,8 @@ export class Panel {
         ${allTime ? `<table>${allTime}</table>` : `<p class="muted">No scores yet.</p>`}</section>
       <section><h2>Hall of fame</h2>
         ${champs ? `<table>${champs}</table>` : `<p class="muted">No rounds finished yet.</p>`}</section>
-      <section><div class="status ${s.error ? "error" : ""}">${esc(s.status)}</div></section>`;
+      <section><div class="status ${s.error ? "error" : ""}">${esc(s.status)}</div></section>
+      <p class="muted footer"><a href="${import.meta.env.BASE_URL}privacy.html" target="_blank" rel="noopener">Privacy</a></p>`;
   }
 
   /** The Advent calendar: shown from 1 December until the end of the month. */
