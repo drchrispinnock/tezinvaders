@@ -33,6 +33,14 @@
       "faucet": "https://faucet.ushuaianet.teztnets.com"
     },
     {
+      "name": "bakingnet", "chain": "bakingnet", "layer": "l1", "label": "Bakingnet", "path": "/bakingnet",
+      "connectType": "custom",
+      "chainId": "NetXvNVUNbWHxGt", "rpcUrl": "https://rpc.bakingnet.teztnets.com", "contractAddress": "",
+      "rpcFallbacks": ["https://rpc.tzkt.io/bakingnet"],
+      "tzktApi": "https://api.bakingnet.tzkt.io", "explorer": "https://bakingnet.tzkt.io",
+      "faucet": "https://faucet.bakingnet.teztnets.com"
+    },
+    {
       "name": "quantumnet", "chain": "quantumnet", "layer": "l1", "label": "Quantumnet", "path": "/quantumnet",
       "connectType": "custom",
       "chainId": "NetXhb8apwTcVhJ", "rpcUrl": "https://quantumnet.pqpark.dal.nomadic-labs.com/rpc", "contractAddress": "KT1UqoRS8iGVre95vkjpiSBKraq1mTYMwiZD",
