@@ -35,7 +35,7 @@
     {
       "name": "bakingnet", "chain": "bakingnet", "layer": "l1", "label": "Bakingnet", "path": "/bakingnet",
       "connectType": "custom",
-      "chainId": "NetXvNVUNbWHxGt", "rpcUrl": "https://rpc.bakingnet.teztnets.com", "contractAddress": "",
+      "chainId": "NetXvNVUNbWHxGt", "rpcUrl": "https://rpc.bakingnet.teztnets.com", "contractAddress": "KT1M38FFaYtkT7orgtGGV38UkpdKNVEEH9Sr",
       "rpcFallbacks": ["https://rpc.tzkt.io/bakingnet"],
       "tzktApi": "https://api.bakingnet.tzkt.io", "explorer": "https://bakingnet.tzkt.io",
       "faucet": "https://faucet.bakingnet.teztnets.com"
