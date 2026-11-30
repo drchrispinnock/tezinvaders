@@ -52,7 +52,9 @@ and the wallet identifies the network by `rpcUrl`, as Quantumnet does, whose RPC
 the wallet's own entry for it; `faucet` is optional and shown in the panel; `rpcFallbacks` lists other nodes the verifier asks
 about tickets) and `npm run contract:deploy-network -- <name>`, which refuses to run until the admin
 holds tez there, originates, waits for the network's TzKT to index the KT1 and writes it into
-the JSON; then redeploy the site. It originates through `contract/scripts/originate.ts` (octez.js with
+the JSON; then redeploy the site. On a network where the admin (or the backstop key) has never sent an
+operation, reveal it first with `octez-client -E <rpc> reveal key for <alias>`: octez.js 25.1.0-rc.1
+under-estimates the reveal's gas on protocol 025 (`insufficient_gas_for_manager` in the simulation). It originates through `contract/scripts/originate.ts` (octez.js with
 the admin's unencrypted key read from octez-client's wallet file; the verifier bundles
 `networks.json`, so redeploy the Lambda after changing any contract address), because octez-client cannot
 talk to a protocol it was not built with: Quantumnet runs Alpha. michel-codec only parses a
