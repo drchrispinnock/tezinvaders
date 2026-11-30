@@ -25,6 +25,8 @@ export function verifierReason(error: string | undefined, status: number): strin
   if (/did not end/.test(e)) return "the verifier could not replay the game to its end";
   if (/bad (chain|contract|player|score|round|seed)/.test(e)) return "the verifier rejected the request";
   if (/input log/.test(e)) return "the verifier could not read the game recording";
+  if (/no ticket/.test(e)) return "the verifier sees no ticket for this round yet; try again in a minute";
+  if (/ticket check unavailable/.test(e)) return "the verifier cannot reach the chain right now; try again shortly";
   if (status === 413) return "the game recording is too large";
   return `the verifier answered ${status}`;
 }

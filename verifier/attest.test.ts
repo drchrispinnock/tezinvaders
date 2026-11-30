@@ -119,8 +119,8 @@ describe("eligibility before replay", () => {
     await expect(attest(SK, req, Date.now(), { networks: nets, fetchFn: fake(204) })).rejects.toThrow("no ticket");
     await expect(attest(SK, req, Date.now(), { networks: nets, fetchFn: fake(200, false) })).rejects.toThrow("no ticket");
     expect((await attest(SK, req, Date.now(), { networks: nets, fetchFn: fake(200, true) })).proof.startsWith("edsig")).toBe(true);
-    // an indexer outage does not lock honest players out
-    expect((await attest(SK, req, Date.now(), { networks: nets, fetchFn: fake(503) })).score).toBe(g.score);
+    // nobody answering fails closed: an outage must not open the replay to everyone
+    await expect(attest(SK, req, Date.now(), { networks: nets, fetchFn: fake(503) })).rejects.toThrow("ticket check unavailable");
   });
 
   it("checks a TzKT 'no ticket' against the node's scores big map", async () => {
@@ -139,5 +139,20 @@ describe("eligibility before replay", () => {
     expect((await attest(SK, req, Date.now(), { networks: withRpc, fetchFn: node(true) })).score).toBe(g.score);
     expect(urls.some((u) => /\/big_maps\/42\/expr[1-9A-HJ-NP-Za-km-z]{50}$/.test(u))).toBe(true);
     await expect(attest(SK, req, Date.now(), { networks: withRpc, fetchFn: node(false) })).rejects.toThrow("no ticket");
+  });
+
+  it("asks the fallback nodes when the network's RPC says no or does not answer", async () => {
+    const g = game(11);
+    const req: AttestRequest = { chainId: CHAIN, contract: KT, player: TZ, score: g.score, round: 1, seed: g.seed, log: g.log };
+    const storage = { prim: "Pair", args: [{ string: "tz1" }, { int: "1" }, { int: "1" }, { int: "0" }, { int: "0" }, { int: "1" }, { prim: "Pair", args: [{ int: "0" }, { int: "100" }] }, { string: "edpk" }, { prim: "None" }, { int: "42" }, { int: "43" }] };
+    const withFallback = [{ ...nets[0]!, rpcUrl: "https://rpc.test", rpcFallbacks: ["https://other.test"] }];
+    // TzKT and the primary node say "no ticket" (or fail); the independent node knows better.
+    const net = (primary: "no" | "down") => (async (url: string) => {
+      if (url.startsWith("https://tzkt.test")) return { status: primary === "down" ? 503 : 204, ok: primary !== "down", json: async () => null };
+      if (url.startsWith("https://rpc.test")) return primary === "down" ? { status: 502, ok: false, json: async () => null } : url.endsWith("/storage") ? { status: 200, ok: true, json: async () => storage } : { status: 404, ok: false, json: async () => null };
+      return url.endsWith("/storage") ? { status: 200, ok: true, json: async () => storage } : { status: 200, ok: true, json: async () => ({ int: "0" }) };
+    }) as unknown as typeof fetch;
+    expect((await attest(SK, req, Date.now(), { networks: withFallback, fetchFn: net("no") })).score).toBe(g.score);
+    expect((await attest(SK, req, Date.now(), { networks: withFallback, fetchFn: net("down") })).score).toBe(g.score);
   });
 });

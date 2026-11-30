@@ -62,8 +62,11 @@ export interface Attestation {
 
 export class ClaimError extends Error {}
 
-/** What the verifier knows about a chain: the one contract it attests for, and where to check tickets. */
-export interface KnownNetwork { chainId: string; contractAddress: string; tzktApi: string; rpcUrl?: string }
+/**
+ * What the verifier knows about a chain: the one contract it attests for, and where to check tickets
+ * (TzKT, the network's RPC, and any independent nodes in `rpcFallbacks`).
+ */
+export interface KnownNetwork { chainId: string; contractAddress: string; tzktApi: string; rpcUrl?: string; rpcFallbacks?: string[] }
 
 type Answer = "yes" | "no" | "unknown";
 
@@ -84,11 +87,10 @@ const flatComb = (n: Micheline): Micheline[] => n.prim === "Pair" && n.args ? n.
 /** Position of the scores big map in the storage comb (0-based; see the field list in contract/tezinvaders.tz). */
 const SCORES_FIELD = 9;
 
-/** The node's view, read straight from the scores big map, for when TzKT says no or does not answer. */
-async function rpcHasTicket(net: KnownNetwork, player: string, fetchFn: typeof fetch): Promise<Answer> {
-  if (!net.rpcUrl) return "unknown";
+/** One node's view, read straight from the scores big map, for when TzKT says no or does not answer. */
+async function rpcHasTicket(rpcUrl: string, net: KnownNetwork, player: string, fetchFn: typeof fetch): Promise<Answer> {
   try {
-    const head = `${net.rpcUrl}/chains/main/blocks/head/context`;
+    const head = `${rpcUrl}/chains/main/blocks/head/context`;
     const res = await fetchFn(`${head}/contracts/${net.contractAddress}/storage`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
     if (!res.ok) return "unknown";
     const id = flatComb((await res.json()) as Micheline)[SCORES_FIELD]?.int;
@@ -102,19 +104,21 @@ async function rpcHasTicket(net: KnownNetwork, player: string, fetchFn: typeof f
 /**
  * Cheap eligibility checks before the (expensive) replay: the claim must name a configured contract
  * for its chain, and the player must hold a ticket there (a key in the scores big map). TzKT answers
- * first; a "no" or no answer is checked against the node, so one lying or hanging service cannot
- * shut a player out. Keeps anonymous callers from spending the verifier's compute. Returns the reason
- * to refuse, or null. When neither service answers the check is skipped: the contract checks the
- * ticket anyway, and honest players must not be blocked by an outage.
+ * first; a "no" or no answer is put to the network's RPC and then to each fallback node in turn, and
+ * the first "yes" lets the player through, so one lying or hanging service cannot shut a player out.
+ * Fails closed: when nobody answers, the claim is refused rather than replayed, so an outage cannot be
+ * used to spend the verifier's compute. Returns the reason to refuse, or null.
  */
 export async function checkEligibility(req: AttestRequest, networks: readonly KnownNetwork[], fetchFn: typeof fetch): Promise<string | null> {
   const net = networks.find((n) => n.chainId === req.chainId && n.contractAddress && n.contractAddress === req.contract);
   if (!net) return "unknown chain or contract";
-  const tzkt = await tzktHasTicket(net, req.player, fetchFn);
-  if (tzkt === "yes") return null;
-  const rpc = await rpcHasTicket(net, req.player, fetchFn);
-  if (rpc !== "unknown") return rpc === "yes" ? null : "no ticket";
-  return tzkt === "no" ? "no ticket" : null;
+  let answered = false;
+  for (const ask of [() => tzktHasTicket(net, req.player, fetchFn), ...[net.rpcUrl, ...(net.rpcFallbacks ?? [])].filter((u): u is string => !!u).map((u) => () => rpcHasTicket(u, net, req.player, fetchFn))]) {
+    const answer = await ask();
+    if (answer === "yes") return null;
+    if (answer === "no") answered = true;
+  }
+  return answered ? "no ticket" : "ticket check unavailable";
 }
 
 const ATTESTATION_TYPE: MichelsonType = {

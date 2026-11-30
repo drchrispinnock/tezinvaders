@@ -3,6 +3,7 @@ import { DEFAULT_NETWORK, NETWORKS, config, hasContract, networkFromPath, pathFo
 import { buyTicket, claimAdvent, doorSeedNumber, endRound, readPlayer, readStorage, setRoundLength, submitScore, type GameStorage } from "./chain/contract";
 import { mergeLeader, readAllTime, readChampions, readLeaderboard, readTokenIds, resolveAliases } from "./chain/tzkt";
 import { VerifierError, requestAttestation } from "./chain/verifier";
+import { ContractMismatch } from "./chain/pin";
 import { encodeLog } from "./game/sim";
 import { adventDay } from "./chain/advent";
 import { SEED_TAG_DAY, SEED_TAG_ROUND, seedFor } from "./chain/seed";
@@ -106,6 +107,7 @@ function describe(err: unknown): string {
   console.error(err);
   if (/pairing cancelled|aborted|rejected|cancel/i.test(msg)) return "cancelled in the wallet";
   if (err instanceof VerifierError) return err.message;
+  if (err instanceof ContractMismatch) return "the node serves a different contract script than this site was built for";
   if (/Failed to fetch|NetworkError|timeout/i.test(msg)) return "network error";
   return "unexpected error (see the console)";
 }
@@ -120,8 +122,8 @@ async function loadStorage(): Promise<GameStorage | null> {
   try {
     const storage = await readStorage(wallet.tezos);
     const previous = state.storage;
-    // Legacy contracts carry the hall of fame in storage; newer ones keep it in a big map read from TzKT.
-    if (!storage.legacy && previous && !previous.legacy) storage.champions = previous.champions;
+    // The hall of fame comes from TzKT below; keep the last copy until it answers.
+    if (previous) storage.champions = previous.champions;
     state.storage = storage;
     state.badges = state.address ? await readPlayer(wallet.tezos, state.address) : null;
     if (state.error) state.error = false;
@@ -134,7 +136,7 @@ async function loadStorage(): Promise<GameStorage | null> {
   const [scores, allTime, champions, tokens] = await Promise.allSettled([
     readLeaderboard(),
     readAllTime(),
-    st.legacy ? Promise.resolve(st.champions) : readChampions(),
+    readChampions(),
     address ? readTokenIds(address) : Promise.resolve(new Set<number>()),
   ]);
   state.scores = mergeLeader(scores.status === "fulfilled" ? scores.value : state.scores, st.leader);

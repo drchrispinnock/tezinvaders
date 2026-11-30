@@ -163,7 +163,7 @@ export class Panel {
           <button data-action="buyTicket" ${dis} ${!me ? "disabled" : ""}>${hasTicket && !over ? "Top up pool" : "Buy ticket"}</button>
         </div>
         ${hasTicket ? "" : `<p class="muted">${me ? "Buy a ticket to submit your score." : "Connect your wallet and buy a ticket to submit your score."}</p>`}
-        ${st.legacy ? "" : `<p class="muted">The best score above 0 at the deadline takes the pool. If nobody scores, it carries over to the next round.</p>`}
+        <p class="muted">The best score above 0 at the deadline takes the pool. If nobody scores, it carries over to the next round.</p>
         ${s.pendingScore !== null && hasTicket && s.pendingScore > (ticket ?? 0)
           ? s.pendingGame && s.prescribedSeed !== null && s.pendingGame.seed !== s.prescribedSeed
             ? `<div class="row"><span class="muted">New best ${s.pendingScore}, but that game was played before your ticket or in another round; play again to submit</span></div>`
@@ -221,14 +221,17 @@ export class Panel {
     const now = preview ? st.adventStart : Date.now();
     if (now < st.adventStart || now >= st.adventStart + 31 * 86_400_000) return "";
     const today = adventDay(now, st.adventStart);
-    const owned = (day: number) => s.tokens.has(st.adventToken + day);
+    // Today's door goes by the contract's own claim record, which TzKT cannot fake and which stays set
+    // after the token is given away; the other doors show the tokens TzKT lists for the player.
+    const claimedToday = !preview && (s.badges?.doorClaimed ?? false);
+    const owned = (day: number) => (day === today && claimedToday) || s.tokens.has(st.adventToken + day);
     const doors = Array.from({ length: ADVENT_DAYS }, (_, day) => {
       const state = owned(day) ? "owned" : day === today ? "today" : today !== null && day < today ? "missed" : "locked";
       return `<figure class="door ${state}" title="${day + 1} December${owned(day) ? " · yours" : state === "today" ? " · today" : ""}">
         <img src="${adventImageUrl(day, import.meta.env.BASE_URL + "badges/")}" alt="Door ${day + 1}" loading="lazy"><figcaption>${day + 1}</figcaption></figure>`;
     }).join("");
     const seeded = s.pendingGame !== null && s.prescribedSeed !== null && s.pendingGame.seed === s.prescribedSeed;
-    const canClaim = !preview && me && hasTicket && !over && today !== null && !owned(today) && s.pendingScore !== null && s.pendingScore > ADVENT_THRESHOLD && seeded;
+    const canClaim = !preview && me && hasTicket && !over && today !== null && !claimedToday && s.pendingScore !== null && s.pendingScore > ADVENT_THRESHOLD && seeded;
     // Today's door seed already counted for the leaderboard in an earlier round: main.ts prescribes the round seed instead.
     const doorRound = s.badges?.doorRound ?? null;
     const doorSpent = doorRound !== null && doorRound !== st.round;
@@ -237,7 +240,7 @@ export class Panel {
       : today === null
       ? "The calendar has closed for this year."
       : !me ? `Ticket holders who score over ${ADVENT_THRESHOLD} on a December day open that day's door.`
-      : owned(today) ? `Door ${today + 1} is yours. Come back tomorrow.`
+      : claimedToday ? `Door ${today + 1} is claimed. Come back tomorrow.`
       : !hasTicket ? `Buy a ticket and score over ${ADVENT_THRESHOLD} today to open door ${today + 1}.`
       : canClaim ? `<span>Scored ${s.pendingScore}: door ${today + 1} is open</span>`
       : doorSpent ? `Today's door game already counted in round ${doorRound}. Games today count for round ${st.round}'s leaderboard, not door ${today + 1}.`

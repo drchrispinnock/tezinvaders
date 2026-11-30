@@ -1,8 +1,9 @@
-import { UnitValue, type BigMapAbstraction, type MichelsonMap, type TezosToolkit } from "@tezos-x/octez.js";
+import { UnitValue, type BigMapAbstraction, type TezosToolkit } from "@tezos-x/octez.js";
 import type BigNumber from "bignumber.js";
 import { adventDay } from "./advent";
 import { BADGES } from "./badges";
 import { config, isImplicitAddress } from "./config";
+import { checkPinned } from "./pin";
 
 export interface ScoreEntry { address: string; score: number }
 export interface Champion { round: number; player: string; score: number }
@@ -21,15 +22,10 @@ export interface GameStorage {
   /** Advent calendar: start (ms since epoch) and the token id of door 1. */
   adventStart: number;
   adventToken: number;
-  /** This round's top scorer so far: None until someone scores above 0 (on a legacy contract, the first ticket holder at 0). */
+  /** This round's top scorer so far: None until someone scores above 0. */
   leader: ScoreEntry | null;
-  /** Past round winners, most recent first. A legacy contract keeps them in storage; otherwise they come from TzKT (main.ts). */
+  /** Past round winners, most recent first. The contract keeps them in a big map; main.ts fills this from TzKT. */
   champions: Champion[];
-  /**
-   * Originated before 2026-11-30: champions in a plain map, the first ticket leads at 0, no pool rollover,
-   * and Advent seeds and records keyed by the day rather than the door's token id. Told apart by the champions type.
-   */
-  legacy: boolean;
 }
 
 /** One player's state: all-time best, badges held, and their score this round (null without a ticket). */
@@ -39,6 +35,8 @@ export interface PlayerState {
   ticket: number | null;
   /** The round in which today's Advent door seed first counted for the leaderboard (null: not yet, or outside December). */
   doorRound: number | null;
+  /** Whether today's Advent door is claimed, from the contract's own record (survives giving the token away). */
+  doorClaimed: boolean;
 }
 
 interface RawLeaderRecord { player: string; score: BigNumber }
@@ -56,16 +54,6 @@ export function decodeLeader(raw: RawLeader | null | undefined): ScoreEntry | nu
   return Number.isSafeInteger(score) && score >= 0 ? { address: rec.player, score } : null;
 }
 
-/** The storage's champions map (legacy contracts), validated like the leader, most recent first. */
-export function decodeChampions(raw: { forEach(fn: (c: { player: unknown; score: unknown }, round: unknown) => void): void }): Champion[] {
-  const champions: Champion[] = [];
-  raw.forEach((c, round) => {
-    const r = Number(round), score = Number(c.score);
-    if (isImplicitAddress(c.player) && Number.isSafeInteger(r) && Number.isSafeInteger(score)) champions.push({ round: r, player: c.player, score });
-  });
-  return champions.sort((a, b) => b.round - a.round);
-}
-
 interface RawStorage {
   admin: string;
   entry_fee: BigNumber;
@@ -78,17 +66,15 @@ interface RawStorage {
   /** octez.js gives an option of a record as `{ Some: record }` (or the bare record), and null for None. */
   leader: RawLeader | null;
   scores: BigMapAbstraction;
-  /** A big map since 2026-11-30; a plain map (MichelsonMap) on legacy contracts. */
-  champions: MichelsonMap<BigNumber, { player: string; score: BigNumber }> | BigMapAbstraction;
+  champions: BigMapAbstraction;
   best: BigMapAbstraction;
   advent_days: BigMapAbstraction;
   ledger: BigMapAbstraction;
 }
 
-const isLegacy = (raw: RawStorage): boolean => typeof (raw.champions as MichelsonMap<BigNumber, unknown>).forEach === "function";
-
 async function rawStorage(tezos: TezosToolkit): Promise<RawStorage> {
   const contract = await tezos.contract.at(config.contractAddress);
+  checkPinned(contract);
   return contract.storage<RawStorage>();
 }
 
@@ -96,7 +82,6 @@ export const roundOver = (s: GameStorage, now = Date.now()): boolean => now >= s
 
 export async function readStorage(tezos: TezosToolkit): Promise<GameStorage> {
   const raw = await rawStorage(tezos);
-  const legacy = isLegacy(raw);
   return {
     admin: raw.admin,
     entryFee: raw.entry_fee.toNumber(),
@@ -108,36 +93,32 @@ export async function readStorage(tezos: TezosToolkit): Promise<GameStorage> {
     adventStart: Date.parse(raw.advent.start),
     adventToken: raw.advent.first_token.toNumber(),
     leader: decodeLeader(raw.leader),
-    champions: legacy ? decodeChampions(raw.champions as MichelsonMap<BigNumber, { player: string; score: BigNumber }>) : [],
-    legacy,
+    champions: [],
   };
 }
 
-/**
- * The Advent seed's number for a door: the token id (first_token + day), or the day itself on a legacy
- * contract. seed_for(n, 1) in the contract.
- */
-export const doorSeedNumber = (st: Pick<GameStorage, "legacy" | "adventToken">, day: number): number => (st.legacy ? day : st.adventToken + day);
+/** The Advent seed's number for a door: its token id (first_token + day), seed_for(n, 1) in the contract. */
+export const doorSeedNumber = (st: Pick<GameStorage, "adventToken">, day: number): number => st.adventToken + day;
 
 /** Big map lookups for one player: their ticket this round, all-time best, which badges they hold, and today's Advent record. */
 export async function readPlayer(tezos: TezosToolkit, address: string): Promise<PlayerState> {
   const raw = await rawStorage(tezos);
-  const legacy = isLegacy(raw);
   const day = adventDay(Date.now(), Date.parse(raw.advent.start));
-  const door = day === null ? null : doorSeedNumber({ legacy, adventToken: raw.advent.first_token.toNumber() }, day);
+  const door = day === null ? null : doorSeedNumber({ adventToken: raw.advent.first_token.toNumber() }, day);
   const [ticket, best, record, ...balances] = await Promise.all([
     raw.scores.get<BigNumber>(address),
     raw.best.get<BigNumber>(address),
-    door === null ? undefined : raw.advent_days.get<{ round: BigNumber; door: boolean }>(legacy ? { player: address, day: door } : { player: address, token: door }),
+    door === null ? undefined : raw.advent_days.get<{ round: BigNumber; door: boolean }>({ player: address, token: door }),
     ...BADGES.map((b) => raw.ledger.get<BigNumber>({ owner: address, token_id: b.id })),
   ]);
   const owned = new Set<number>();
   balances.forEach((bal, i) => { if (bal && bal.gt(0)) owned.add(BADGES[i]!.id); });
-  return { best: best?.toNumber() ?? 0, owned, ticket: ticket ? ticket.toNumber() : null, doorRound: record ? record.round.toNumber() : null };
+  return { best: best?.toNumber() ?? 0, owned, ticket: ticket ? ticket.toNumber() : null, doorRound: record ? record.round.toNumber() : null, doorClaimed: record?.door === true };
 }
 
 async function method(tezos: TezosToolkit, name: string) {
   const c = await tezos.wallet.at(config.contractAddress);
+  checkPinned(c);
   const m = c.methodsObject[name];
   if (!m) throw new Error(`contract has no entrypoint ${name}`);
   return m;

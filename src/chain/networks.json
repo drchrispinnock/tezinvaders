@@ -5,6 +5,7 @@
     {
       "name": "mainnet", "chain": "mainnet", "layer": "l1", "label": "Mainnet", "path": "/mainnet",
       "chainId": "NetXdQprcVkpaWU", "rpcUrl": "https://rpc.tzkt.io/mainnet", "contractAddress": "",
+      "rpcFallbacks": ["https://rpc.tzbeta.net"],
       "tzktApi": "https://api.tzkt.io", "explorer": "https://tzkt.io"
     },
     {
@@ -15,6 +16,7 @@
     {
       "name": "shadownet", "chain": "shadownet", "layer": "l1", "label": "Shadownet", "path": "/shadownet",
       "chainId": "NetXsqzbfFenSTS", "rpcUrl": "https://rpc.shadownet.teztnets.com", "contractAddress": "KT1FK2vG1KDS6ktaqn4kDBHLH4y5TbdcMxkS",
+      "rpcFallbacks": ["https://rpc.tzkt.io/shadownet"],
       "tzktApi": "https://api.shadownet.tzkt.io", "explorer": "https://shadownet.tzkt.io",
       "faucet": "https://faucet.shadownet.teztnets.com"
     },
@@ -26,6 +28,7 @@
     {
       "name": "ushuaianet", "chain": "ushuaianet", "layer": "l1", "label": "Ushuaianet", "path": "/ushuaianet",
       "chainId": "NetXpX8WSZkAZZA", "rpcUrl": "https://rpc.ushuaianet.teztnets.com", "contractAddress": "KT1FaaeYG5RTjYg8oohyFxBqr8sDYkGEGU2G",
+      "rpcFallbacks": ["https://rpc.tzkt.io/ushuaianet"],
       "tzktApi": "https://api.ushuaianet.tzkt.io", "explorer": "https://ushuaianet.tzkt.io",
       "faucet": "https://faucet.ushuaianet.teztnets.com"
     },

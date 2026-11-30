@@ -49,7 +49,8 @@ michelson.etherlink.<chain>.octez.io). The URL picks the network: `/shadownet`,
 `default` entry (Shadownet until Mainnet is live). Adding a testnet is one JSON entry (its
 `name` must be an Octez Connect `NetworkType` value, or the entry sets `connectType: "custom"`
 and the wallet identifies the network by `rpcUrl`, as Quantumnet does, whose RPC must then match
-the wallet's own entry for it; `faucet` is optional and shown in the panel) and `npm run contract:deploy-network -- <name>`, which refuses to run until the admin
+the wallet's own entry for it; `faucet` is optional and shown in the panel; `rpcFallbacks` lists other nodes the verifier asks
+about tickets) and `npm run contract:deploy-network -- <name>`, which refuses to run until the admin
 holds tez there, originates, waits for the network's TzKT to index the KT1 and writes it into
 the JSON; then redeploy the site. It originates through `contract/scripts/originate.ts` (octez.js with
 the admin's unencrypted key read from octez-client's wallet file; the verifier bundles
@@ -158,7 +159,12 @@ which are per-cell bitmaps eroded by `eraseBlob`.
 - `contract.ts` — `readStorage()` decodes the storage (champions sorted, `leader`, `verifier`,
   `roundEnds` in ms and `roundLength` in s; `roundOver()` compares to the clock);
   `readPlayer()` does the big-map lookups for one player (ticket this round, all-time best,
-  badge balances). `buyTicket`, `submitScore(score, expires, proof)`, `endRound`,
+  badge balances, today's Advent record: the round its door seed counted in and whether the door is
+  claimed, which drives the Claim button rather than TzKT's balances). Every `contract.at` /
+  `wallet.at` goes through `checkPinned()` (`pin.ts`): the node's script and entrypoint types must
+  hash to `SCRIPT_HASH` / `ENTRYPOINTS_HASH`, or the call fails with `CONTRACT_MISMATCH`, so a lying
+  node cannot swap the types octez.js decodes storage and encodes calls with (`pin.test.ts`
+  recomputes both from `contract/tezinvaders.tz`). `buyTicket`, `submitScore(score, expires, proof)`, `endRound`,
   `setRoundLength` wrap the entrypoints via `methodsObject` and wait for 1 confirmation. The
   round's table itself comes from TzKT (`readLeaderboard()` in `tzkt.ts`, which fetches the
   scores big map's keys and sorts them here, TzKT cannot sort by value); `main.ts` merges the
@@ -214,10 +220,7 @@ grow with the history), 23 best (`big_map address nat`, all-time best per player
 round its seed first scored in and whether the door is claimed), 27 ledger / 29 operators / 31 token_metadata (FA2), 32 metadata (TZIP-16). Scores are a big map so a round can have any
 number of players; the frontend reads the table from TzKT (`readLeaderboard()`) and the
 contract never iterates it: the leader is tracked on every submit. `champions` comes from TzKT too
-(`readChampions()`, newest key first). Contracts originated before 2026-11-30 ("legacy",
-`GameStorage.legacy`, told apart by champions being a plain map) still run on Shadownet & co.: there
-the first ticket leads at 0, the pool never rolls over, and Advent seeds and records are keyed by the
-day; `doorSeedNumber()` and `decodeChampions()` handle them until they are re-originated.
+(`readChampions()`, newest key first).
 
 Entrypoints: `play` (pay exactly `entry_fee`; every other entrypoint refuses attached tez with
 `NO_TEZ_ACCEPTED`, so nothing can become unaccounted surplus; implicit accounts only, `SENDER = SOURCE`, since a
@@ -265,7 +268,8 @@ itself is fine.
 
 If the storage shape changes, update all of: the contract (including the settlement lambda's
 spelt-out storage type), the literal printed by `contract/scripts/storage.ts` (the only place
-the `--init` comes from), `RawStorage`/`readStorage` in `src/chain/contract.ts`, and
+the `--init` comes from), `RawStorage`/`readStorage` in `src/chain/contract.ts`, the two hashes
+in `src/chain/pin.ts` (any change to the contract at all; `pin.test.ts` fails until they match), and
 `test-mockup.sh`, which reads big maps by position (the scores id follows the leader; all eight
 are the last eight numbers of the storage print, `bigmap_id n`). The mockup test helpers compare
 outputs with bash pattern matches rather than `grep -q`: with `pipefail`, grep closing early on
@@ -306,9 +310,10 @@ restarted in `startGame`) and the input on each tick, which it records in `Sim.l
 `main.ts` keeps the finished game as `pendingGame` beside `pendingScore`; on "Submit score"
 it POSTs `{chainId, contract, player, score, seed, log}` to `VITE_VERIFIER_URL/attest`
 (`src/chain/verifier.ts`), and the verifier (`verifier/attest.ts`) first checks the claim names a
-configured contract and a player who holds a ticket there (`checkEligibility`: TzKT first, a "no"
-or no answer confirmed against the node's scores big map, 3 s timeouts, so
-anonymous callers cannot spend its compute; the Lambda also has reserved concurrency of 10 and
+configured contract and a player who holds a ticket there (`checkEligibility`: TzKT first, then a "no"
+or no answer put to the network's RPC and each of its `rpcFallbacks` in networks.json (independent
+nodes, e.g. rpc.tzbeta.net for Mainnet) until one says yes, 3 s timeouts; it fails closed, "ticket
+check unavailable", when nobody answers, so anonymous callers cannot spend its compute; the Lambda also has reserved concurrency of 10 and
 its invoke permission is limited to calls through the function URL), then replays the log as
 exactly one game (`replay()` stops at game over and the verifier requires the log to end there,
 under the signed seed: a restart hidden in a recording cannot run under another seed), checks it
