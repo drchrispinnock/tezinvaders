@@ -16,11 +16,12 @@ NETWORKS="$ROOT/src/chain/networks.json"
 NAME="${1:?usage: deploy-network.sh <network name from networks.json>}"
 ADMIN="${ADMIN:-tezinvaders-admin}"
 BASE_DIR="${BASE_DIR:-$HOME/.tezos-client}"
-# Origination burns about 6.1 tez of storage (24 kB at 0.25 tez/kB) plus fees.
-MIN_MUTEZ="${MIN_MUTEZ:-6500000}"
+# Origination burns about 6.1 tez of storage on L1 (24 kB at 0.25 tez/kB) plus fees; on Tezos X (L2) the burn
+# is 1 mutez a byte and the whole origination costs about 0.11 tez. MIN_MUTEZ is set below, once the layer is known.
 
 entry() { node -e 'const n = require(process.argv[1]).networks.find((x) => x.name === process.argv[2]); if (!n) { console.error("no network " + process.argv[2]); process.exit(2); } console.log(n[process.argv[3]] ?? "")' "$NETWORKS" "$NAME" "$1"; }
 RPC=$(entry rpcUrl); LAYER=$(entry layer); TZKT=$(entry tzktApi); FAUCET=$(entry faucet); EXISTING=$(entry contractAddress)
+if [ "$LAYER" = l2 ]; then MIN_MUTEZ="${MIN_MUTEZ:-500000}"; else MIN_MUTEZ="${MIN_MUTEZ:-6500000}"; fi
 
 CHAIN_ID=$(entry chainId)
 # The chain's own verifier key when .env has one (Quantumnet: ML-DSA), else the shared key.
