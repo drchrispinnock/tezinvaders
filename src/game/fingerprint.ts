@@ -27,7 +27,8 @@ export function simFingerprint(): string {
     const sim = new Sim();
     // The last game is chunked (reseeded every CHUNK_TICKS, as staked games are), with made-up chunk seeds.
     const chunked = i === GAMES.length - 1;
-    sim.startGame(seed, chunked);
+    // It also has a time limit (as staked games do: the round's deadline), short enough to end it.
+    sim.startGame(seed, chunked, chunked ? 4_321 : null);
     if (chunked) sim.chunkSeeds = Array.from({ length: Math.ceil(MAX_TICKS / CHUNK_TICKS) + 1 }, (_, k) => (Math.imul(seed, 31) + Math.imul(k, 0x9e3779b9)) >>> 0);
     let script = seed >>> 0;
     for (let t = 0; t < MAX_TICKS && sim.phase !== "gameover"; t++) {
@@ -39,7 +40,7 @@ export function simFingerprint(): string {
         for (const n of [sim.tick, sim.score, sim.lives, sim.wave, Math.round(sim.playerX * 16), Math.round(sim.formX * 16), Math.round(sim.formY * 16), sim.aliveCount, sim.bombs.length, sim.bank ? Math.round(sim.bank.x * 16) : -1]) h = fold(h, n | 0);
       }
     }
-    h = fold(fold(h, sim.score), sim.tick);
+    h = fold(fold(fold(h, sim.score), sim.tick), sim.timeUp ? 1 : 0);
   }
   cached = h.toString(16).padStart(8, "0");
   return cached;

@@ -102,7 +102,17 @@ export class Renderer {
       ctx.fillText("SOUND OFF · M", WIDTH / 2, HEIGHT - 10);
     }
 
-    if (sim.phase === "gameover") this.overlay("GAME OVER", `SCORE ${sim.score}  ·  ENTER TO RETRY`);
+    // A staked game stops at the round's deadline: its last minute counts down under the HI score.
+    const left = sim.timeLimit === null || sim.phase === "gameover" ? Infinity : sim.timeLimit - sim.log.length;
+    if (left <= 60 * 60) {
+      const s = Math.ceil(left / 60);
+      ctx.fillStyle = s <= 10 && Math.floor(sim.tick / 20) % 2 === 0 ? "#ff5c5c" : "#ffd34d";
+      ctx.font = `8px ${FONT}`;
+      ctx.textAlign = "center";
+      ctx.fillText(`ROUND ENDS 0:${String(s).padStart(2, "0")}`, WIDTH / 2, 38);
+    }
+
+    if (sim.phase === "gameover") this.overlay(sim.timeUp ? "ROUND OVER" : "GAME OVER", `SCORE ${sim.score}  ·  ENTER TO RETRY`);
     else if (sim.phase === "wave") this.overlay(`WAVE ${sim.wave} CLEARED`, "THE FIAT REGROUP…");
     else if (sim.awaitingChunk !== null) this.overlay("WAITING FOR THE VERIFIER", "THE NEXT 15 SECONDS ARE ON THEIR WAY");
     // The first three seconds of a free-play game say so, drawn last so nothing covers it.

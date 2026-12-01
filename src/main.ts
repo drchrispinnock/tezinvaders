@@ -4,7 +4,7 @@ import { claimAdvent, endRound, joinRound, readPlayer, readStorage, setPaused, s
 import { mergeLeader, operationStatus, readAllTime, readChampions, readLeaderboard, readTokenIds, resolveAliases } from "./chain/tzkt";
 import { VerifierError, requestAttestation, requestChunk, requestGame, type GameTicket } from "./chain/verifier";
 import { ContractMismatch } from "./chain/pin";
-import { CHUNK_TICKS, encodeLog } from "./game/sim";
+import { CHUNK_TICKS, encodeLog, roundTicks } from "./game/sim";
 import { adventDay } from "./chain/advent";
 import { BADGES } from "./chain/badges";
 import { Wallet, WrongNetwork } from "./chain/wallet";
@@ -71,9 +71,12 @@ function setStatus(status: string, error = false): void {
 
 const holdsTicket = (): boolean => Boolean(state.address && state.badges?.ticket !== null && state.badges?.ticket !== undefined);
 
-/** A ticket for the round the page shows, recent enough to start a game with (the verifier issues a seed per 5 minutes). */
+/**
+ * A ticket for the round the page shows, recent enough to start a game with (the verifier issues a seed per
+ * 5 minutes), before the round's deadline (the game would end at once).
+ */
 const usable = (t: GameTicket | null): t is GameTicket =>
-  t !== null && t.round === state.storage?.round && Date.now() / 1000 - t.started < TICKET_REFRESH_S + 60;
+  t !== null && t.round === state.storage?.round && Date.now() / 1000 - t.started < TICKET_REFRESH_S + 60 && Date.now() / 1000 < t.ends;
 const TICKET_REFRESH_S = 240;
 let fetching = false;
 /** When the last request went out: a refused or failed one is not repeated for RETRY_MS (the verifier limits requests per client). */
@@ -132,9 +135,13 @@ async function feedChunks(): Promise<void> {
 }
 setInterval(() => void feedChunks(), 500);
 
-/** The seed for a game starting now: the verifier's for a ticket holder, else null (a random seed; free play). */
-function nextSeed(): number | null {
-  return holdsTicket() && usable(state.nextGame) ? state.nextGame.seed : null;
+/**
+ * The seed for a game starting now: the verifier's for a ticket holder, with the game's time limit (it ends at
+ * the round's deadline), else null (a random seed; free play).
+ */
+function nextSeed(): { seed: number; limit: number } | null {
+  const t = state.nextGame;
+  return holdsTicket() && usable(t) ? { seed: t.seed, limit: roundTicks(t.started, t.ends) } : null;
 }
 
 /** Thrown by an action to end with a custom (non-error) status line. */

@@ -2,8 +2,8 @@ import utils from "@tezos-x/octez.js-utils";
 const { verifySignature } = utils;
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CHUNK_TICKS, Sim, decodeLog, encodeLog, type Input } from "../src/game/sim";
-import { ATTESTATION_TTL_S, GAME_BUCKET_S, attest, chunkSeedsFor, issueChunk, attestationBytes, checkClaim, checkTiming, gameSeed, gameTag, issueGame, signClaim, verifierPublicKey, type AttestRequest } from "./attest";
+import { CHUNK_TICKS, Sim, decodeLog, encodeLog, roundTicks, type Input } from "../src/game/sim";
+import { ATTESTATION_TTL_S, CHUNK_LATE_S, GAME_BUCKET_S, attest, chunkSeedsFor, issueChunk, attestationBytes, checkClaim, checkTiming, gameSeed, gameTag, issueGame, signClaim, verifierPublicKey, type AttestRequest } from "./attest";
 import { MemoryLimiter, clientKey, handle, keyFor, keysFromEnv, keysFromJson } from "./http";
 
 // A throwaway key made with verifier/keygen.ts.
@@ -13,25 +13,29 @@ const KT = "KT1Ef9JmLVJNxbm8rezpAJ8cxX78V3yLFMSs";
 const TZ = "tz1hr6Dvx4i686RFishFTWPeby949bjrV9KF";
 
 /** A scripted game; with `chunk`, a staked one that asks for each chunk seed as the page does. */
-function game(seed: number, chunk?: (k: number, prefix: number[]) => number): { seed: number; log: string; score: number; ticks: number } {
+function game(seed: number, chunk?: (k: number, prefix: number[]) => number, limit: number | null = null): { seed: number; log: string; score: number; ticks: number; timeUp: boolean } {
   const sim = new Sim();
-  sim.startGame(seed, chunk !== undefined);
+  sim.startGame(seed, chunk !== undefined, limit);
   for (let t = 0; t < 60_000 && sim.phase !== "gameover"; t++) {
     const k = sim.awaitingChunk;
     if (k !== null) sim.chunkSeeds[k] = chunk!(k, sim.log.slice(0, (k - 1) * CHUNK_TICKS));
     const phase = Math.floor(t / 90) % 4;
     sim.step({ left: phase === 1, right: phase === 3, fire: t % 7 === 0, start: false } satisfies Input);
   }
-  return { seed, log: encodeLog(sim.log), score: sim.score, ticks: sim.log.length };
+  return { seed, log: encodeLog(sim.log), score: sim.score, ticks: sim.log.length, timeUp: sim.timeUp };
 }
 
 const T0 = 1_700_000_000_000;
+/** The round's deadline in most tests: a day after T0. */
+const ENDS = T0 / 1000 + 86_400;
+/** issueGame as the server calls it, with the round read from the chain given directly. */
+const issue = (req: { chainId: string; contract: string; player: string; round: number }, at: number, ends = ENDS) => issueGame(SK, req, at, undefined, { round: req.round, ends });
 /** The verifier issues a seed at T0, the game is played with it, and the request comes in real time after. */
-async function played(round = 3, player = TZ, chainId = CHAIN) {
-  const ticket = await issueGame(SK, { chainId, contract: KT, player, round }, T0);
+async function played(round = 3, player = TZ, chainId = CHAIN, ends = ENDS) {
+  const ticket = await issue({ chainId, contract: KT, player, round }, T0, ends);
   // Each chunk is asked for in real time: as the game reaches the start of the chunk before.
-  const g = game(ticket.seed, (k, prefix) => issueChunk(SK, { chainId, contract: KT, player, round, started: ticket.started, tag: ticket.tag, chunk: k, log: encodeLog(prefix) }, T0 + Math.ceil(prefix.length / 60) * 1000).seed);
-  const req: AttestRequest = { chainId, contract: KT, player, score: g.score, round, started: ticket.started, tag: ticket.tag, log: g.log };
+  const g = game(ticket.seed, (k, prefix) => issueChunk(SK, { chainId, contract: KT, player, round, started: ticket.started, ends: ticket.ends, tag: ticket.tag, chunk: k, log: encodeLog(prefix) }, T0 + Math.ceil(prefix.length / 60) * 1000).seed, roundTicks(ticket.started, ticket.ends));
+  const req: AttestRequest = { chainId, contract: KT, player, score: g.score, round, started: ticket.started, ends: ticket.ends, tag: ticket.tag, log: g.log };
   return { g, ticket, req, at: T0 + Math.ceil(g.ticks / 60) * 1000 + 5_000 };
 }
 
@@ -76,14 +80,14 @@ describe("attestation", () => {
 describe("game seeds", () => {
   const who = { chainId: CHAIN, contract: KT, player: TZ, round: 3 };
   it("are the verifier's: the same within a bucket, new in the next, and different per player, round and key", async () => {
-    const a = await issueGame(SK, who, T0), b = await issueGame(SK, who, T0 + 1000);
+    const a = await issue(who, T0), b = await issue(who, T0 + 1000);
     const bucketStart = Math.floor(T0 / 1000 / GAME_BUCKET_S) * GAME_BUCKET_S;
     expect(b.seed).toBe(a.seed);
-    expect((await issueGame(SK, who, (bucketStart + GAME_BUCKET_S) * 1000)).seed).not.toBe(a.seed);
-    expect((await issueGame(SK, { ...who, round: 4 }, T0)).seed).not.toBe(a.seed);
-    expect((await issueGame(SK, { ...who, player: "tz1N29q5T3jJ2i1JEWHax7q1NRkDMADj6fof" }, T0)).seed).not.toBe(a.seed);
+    expect((await issue(who, (bucketStart + GAME_BUCKET_S) * 1000)).seed).not.toBe(a.seed);
+    expect((await issue({ ...who, round: 4 }, T0)).seed).not.toBe(a.seed);
+    expect((await issue({ ...who, player: "tz1N29q5T3jJ2i1JEWHax7q1NRkDMADj6fof" }, T0)).seed).not.toBe(a.seed);
     expect(gameSeed("edsk4ArLQgBTLWG5FJmnGnT689VKoqhXwmDPBuGx3z4cvwU9MmrPZZ", { ...who, started: a.started })).not.toBe(a.seed);
-    expect(a.tag).toBe(gameTag(SK, { ...who, started: a.started }));
+    expect(a.tag).toBe(gameTag(SK, { ...who, started: a.started, ends: ENDS }));
   });
 
   it("refuse a forged start time, a game submitted faster than it plays, and a stale seed", async () => {
@@ -101,18 +105,62 @@ describe("game seeds", () => {
   });
 });
 
+describe("the round's deadline", () => {
+  const who = { chainId: CHAIN, contract: KT, player: TZ, round: 3 };
+  it("ends a game at the deadline, and the verifier replays it to the same end", async () => {
+    // The seed is issued 40 s before the deadline: the scripted game would last longer, so time runs out.
+    const ends = T0 / 1000 + 40;
+    const { g, req, at } = await played(3, TZ, CHAIN, ends);
+    expect(g.timeUp).toBe(true);
+    expect(g.ticks).toBe(40 * 60);
+    expect((await attest(SK, req, at)).score).toBe(g.score);
+    // Claiming a later deadline (to play on) breaks the tag.
+    await expect(attest(SK, { ...req, ends: ends + 600 }, at)).rejects.toThrow("bad game ticket");
+  });
+
+  it("refuses seeds once the round is over, or for a round the contract is not in", async () => {
+    await expect(issue(who, T0, T0 / 1000)).rejects.toThrow("the round is over");
+    await expect(issue(who, T0, T0 / 1000 - 1)).rejects.toThrow("the round is over");
+    await expect(issueGame(SK, who, T0, undefined, { round: 4, ends: ENDS })).rejects.toThrow("another round");
+    await expect(issueGame(SK, who, T0)).rejects.toThrow("round check unavailable");
+  });
+
+  it("refuses chunk seeds shortly after the deadline, so a game paused across it cannot go on", async () => {
+    const ends = T0 / 1000 + 600;
+    const t = await issue(who, T0, ends);
+    const ask = (at: number) => issueChunk(SK, { ...who, started: t.started, ends: t.ends, tag: t.tag, chunk: 2, log: "0*900" }, at);
+    expect(ask((ends + CHUNK_LATE_S) * 1000).chunk).toBe(2);
+    expect(() => ask((ends + CHUNK_LATE_S + 1) * 1000)).toThrow("the round is over");
+  });
+
+  it("reads the round from the node, then TzKT, and fails closed", async () => {
+    const nets = [{ chainId: CHAIN, contractAddress: KT, tzktApi: "https://tzkt.test", rpcUrl: "https://rpc.test" }];
+    // The live storage shape: admin pending_admin round paused round_ends …
+    const storage = { prim: "Pair", args: [{ string: TZ }, { prim: "None" }, { int: "3" }, { prim: "False" }, { string: new Date(ENDS * 1000).toISOString() }, { int: "86400" }] };
+    const via = (rpc: boolean, tzkt: boolean) => (async (url: string) => {
+      if (url.startsWith("https://rpc.test")) return rpc && url.endsWith("/storage") ? { status: 200, ok: true, json: async () => storage } : { status: 502, ok: false, json: async () => null };
+      if (url.endsWith("/storage")) return tzkt ? { status: 200, ok: true, json: async () => ({ round: "3", round_ends: new Date(ENDS * 1000).toISOString() }) } : { status: 503, ok: false, json: async () => null };
+      return { status: 200, ok: true, json: async () => ({ key: TZ, value: "0", active: true }) };   // the ticket check
+    }) as unknown as typeof fetch;
+    expect((await issueGame(SK, who, T0, { networks: nets, fetchFn: via(true, false) })).ends).toBe(ENDS);
+    expect((await issueGame(SK, who, T0, { networks: nets, fetchFn: via(false, true) })).ends).toBe(ENDS);
+    await expect(issueGame(SK, who, T0, { networks: nets, fetchFn: via(false, false) })).rejects.toThrow("round check unavailable");
+    await expect(issueGame(SK, { ...who, round: 2 }, T0, { networks: nets, fetchFn: via(true, false) })).rejects.toThrow("another round");
+  });
+});
+
 describe("chunk seeds", () => {
   const who = { chainId: CHAIN, contract: KT, player: TZ, round: 3 };
   it("are issued only once the game has been played that far, and depend on how it was played", async () => {
-    const t = await issueGame(SK, who, T0);
-    const ask = (chunk: number, log: string, at: number) => issueChunk(SK, { ...who, started: t.started, tag: t.tag, chunk, log }, at);
+    const t = await issue(who, T0);
+    const ask = (chunk: number, log: string, at: number) => issueChunk(SK, { ...who, started: t.started, ends: t.ends, tag: t.tag, chunk, log }, at);
     const c1 = ask(1, "", T0).seed;                                   // chunk 1 binds nothing: available at once
     expect(() => ask(2, "0*900", T0)).toThrow("sooner than the game can be played");
     expect(ask(2, "0*900", T0 + 15_000).seed).not.toBe(c1);
     expect(ask(2, "0*900", T0 + 15_000).seed).not.toBe(ask(2, "4*900", T0 + 15_000).seed);   // other inputs, another future
     expect(() => ask(2, "0*899", T0 + 15_000)).toThrow("does not reach the chunk");
     expect(() => ask(2, "0*901", T0 + 15_000)).toThrow();
-    expect(() => issueChunk(SK, { ...who, started: t.started - 60, tag: t.tag, chunk: 1, log: "" }, T0)).toThrow("bad game ticket");
+    expect(() => issueChunk(SK, { ...who, started: t.started - 60, ends: t.ends, tag: t.tag, chunk: 1, log: "" }, T0)).toThrow("bad game ticket");
     expect(() => ask(3, "0*1800", T0 + 20 * 3600_000)).toThrow("too old");
   });
 

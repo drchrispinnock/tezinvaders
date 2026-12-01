@@ -20,7 +20,7 @@ const { packDataBytes } = michelCodec;
 const { InMemorySigner } = signer;
 const { encodeExpr } = utils;
 import { blake2b } from "@noble/hashes/blake2.js";
-import { CHUNK_TICKS, decodeLog, replay } from "../src/game/sim.ts";
+import { CHUNK_TICKS, decodeLog, replay, roundTicks } from "../src/game/sim.ts";
 
 export const ATTESTATION_TTL_S = 15 * 60;
 /**
@@ -38,6 +38,11 @@ export const TIMING_SLACK_S = 15;
 export const PAUSE_ALLOWANCE_S = 3600 + GAME_BUCKET_S;
 /** A chunk seed may be asked for this much before the play time its prefix stands for has passed. */
 export const CHUNK_SLACK_S = 2;
+/**
+ * And no later than this after the round's deadline: a game stops at the deadline (its time limit), so a
+ * chunk asked for later belongs to a game paused across the deadline, which would be played after it.
+ */
+export const CHUNK_LATE_S = 30;
 
 export interface Claim {
   chainId: string;
@@ -58,8 +63,9 @@ export interface AttestRequest {
   player: string;
   score: number;
   round: number;
-  /** The `started` and `tag` of the game's seed (issueGame). */
+  /** The `started`, `ends` and `tag` of the game's seed (issueGame). */
   started: number;
+  ends: number;
   tag: string;
   /** encodeLog() text of the game's inputs. */
   log: string;
@@ -69,16 +75,17 @@ export interface AttestRequest {
  * A request for the seed of chunk `chunk` (>= 1) of a game: its ticket (`started`, `tag`) and the inputs
  * recorded so far, of which the first (chunk - 1) * CHUNK_TICKS are bound into the seed.
  */
-export interface ChunkRequest { chainId: string; contract: string; player: string; round: number; started: number; tag: string; chunk: number; log: string }
+export interface ChunkRequest { chainId: string; contract: string; player: string; round: number; started: number; ends: number; tag: string; chunk: number; log: string }
 
 /** A request for a game seed: who will play, where, in which round. */
 export interface GameRequest { chainId: string; contract: string; player: string; round: number }
 
 /**
- * A game's seed and the exact time it was issued (unix seconds), with the verifier's tag over that time, so
- * the attestation request can name `started` again but not move it earlier.
+ * A game's seed, the exact time it was issued and the round's deadline then (unix seconds), with the
+ * verifier's tag over both, so later requests can name them again but not move them. The game's time limit
+ * is the deadline (roundTicks), so no game played after the round can count for it.
  */
-export interface GameTicket { round: number; started: number; seed: number; tag: string }
+export interface GameTicket { round: number; started: number; ends: number; seed: number; tag: string }
 
 export interface Attestation {
   proof: string;
@@ -111,11 +118,56 @@ async function tzktHasTicket(net: KnownNetwork, player: string, fetchFn: typeof 
   } catch { return "unknown"; }
 }
 
+/** The round a contract is in and when it ends (unix seconds), as one source reports it, or null. */
+interface RoundState { round: number; ends: number }
+
+const unixOf = (v: unknown): number | null => {
+  if (typeof v === "string" && /^\d+$/.test(v)) return Number(v);
+  const ms = typeof v === "string" ? Date.parse(v) : NaN;
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+};
+const roundOf = (round: unknown, ends: unknown): RoundState | null => {
+  const r = typeof round === "string" && /^\d+$/.test(round) ? Number(round) : NaN, e = unixOf(ends);
+  return Number.isSafeInteger(r) && e !== null ? { round: r, ends: e } : null;
+};
+
+/** One node's view of the round: storage fields 2 (round) and 4 (round_ends) of the comb. */
+async function rpcRound(rpcUrl: string, net: KnownNetwork, fetchFn: typeof fetch): Promise<RoundState | null> {
+  try {
+    const res = await fetchFn(`${rpcUrl}/chains/main/blocks/head/context/contracts/${net.contractAddress}/storage`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
+    if (!res.ok) return null;
+    const fields = flatComb((await res.json()) as Micheline) as (Micheline & { string?: string })[];
+    return roundOf(fields[ROUND_FIELD]?.int, fields[ROUND_ENDS_FIELD]?.string ?? fields[ROUND_ENDS_FIELD]?.int);
+  } catch { return null; }
+}
+
+/** TzKT's view of the round, by field name. */
+async function tzktRound(net: KnownNetwork, fetchFn: typeof fetch): Promise<RoundState | null> {
+  try {
+    const res = await fetchFn(`${net.tzktApi}/v1/contracts/${net.contractAddress}/storage`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
+    if (!res.ok) return null;
+    const st = (await res.json()) as { round?: unknown; round_ends?: unknown } | null;
+    return st && typeof st === "object" ? roundOf(st.round, st.round_ends) : null;
+  } catch { return null; }
+}
+
+/**
+ * The round a game seed is issued for and its deadline: the network's RPC first, then its fallback nodes,
+ * then TzKT. Fails closed (null) when nobody answers.
+ */
+export async function roundState(net: KnownNetwork, fetchFn: typeof fetch): Promise<RoundState | null> {
+  for (const url of [net.rpcUrl, ...(net.rpcFallbacks ?? [])].filter((u): u is string => !!u)) {
+    const r = await rpcRound(url, net, fetchFn);
+    if (r) return r;
+  }
+  return tzktRound(net, fetchFn);
+}
+
 /** A right comb as the node may give it, nested or flat. */
 interface Micheline { prim?: string; args?: Micheline[]; int?: string }
 const flatComb = (n: Micheline): Micheline[] => n.prim === "Pair" && n.args ? n.args.flatMap((a, i) => (i === n.args!.length - 1 ? flatComb(a) : [a])) : [n];
-/** Position of the scores big map in the storage comb (0-based; see the field list in contract/tezinvaders.tz). */
-const SCORES_FIELD = 9;
+/** Positions in the storage comb (0-based; see the field list in contract/tezinvaders.tz). */
+const ROUND_FIELD = 2, ROUND_ENDS_FIELD = 4, SCORES_FIELD = 9;
 
 /** One node's view, read straight from the scores big map, for when TzKT says no or does not answer. */
 async function rpcHasTicket(rpcUrl: string, net: KnownNetwork, player: string, fetchFn: typeof fetch): Promise<Answer> {
@@ -139,8 +191,11 @@ async function rpcHasTicket(rpcUrl: string, net: KnownNetwork, player: string, f
  * Fails closed: when nobody answers, the claim is refused rather than replayed, so an outage cannot be
  * used to spend the verifier's compute. Returns the reason to refuse, or null.
  */
+const networkFor = (req: GameRequest, networks: readonly KnownNetwork[]): KnownNetwork | undefined =>
+  networks.find((n) => n.chainId === req.chainId && n.contractAddress && n.contractAddress === req.contract);
+
 export async function checkEligibility(req: GameRequest, networks: readonly KnownNetwork[], fetchFn: typeof fetch): Promise<string | null> {
-  const net = networks.find((n) => n.chainId === req.chainId && n.contractAddress && n.contractAddress === req.contract);
+  const net = networkFor(req, networks);
   if (!net) return "unknown chain or contract";
   let answered = false;
   for (const ask of [() => tzktHasTicket(net, req.player, fetchFn), ...[net.rpcUrl, ...(net.rpcFallbacks ?? [])].filter((u): u is string => !!u).map((u) => () => rpcHasTicket(u, net, req.player, fetchFn))]) {
@@ -198,9 +253,9 @@ export function gameSeed(secretKey: string, g: GameRequest & { started: number }
   return ((h[0]! << 24) | (h[1]! << 16) | (h[2]! << 8) | h[3]!) >>> 0;
 }
 
-/** The verifier's tag over a game's exact start time. */
-export const gameTag = (secretKey: string, g: GameRequest & { started: number }): string =>
-  Buffer.from(keyed(secretKey, "game tag", `${identity(g)}|${g.started}`).slice(0, 16)).toString("hex");
+/** The verifier's tag over a game's exact start time and the round's deadline. */
+export const gameTag = (secretKey: string, g: GameRequest & { started: number; ends: number }): string =>
+  Buffer.from(keyed(secretKey, "game tag", `${identity(g)}|${g.started}|${g.ends}`).slice(0, 16)).toString("hex");
 
 /**
  * Digests of a log's whole chunks, chained: digests[j] covers the first j chunks (digests[0] = nothing), so
@@ -245,16 +300,30 @@ function checkGameRequest(req: GameRequest): string | null {
   return null;
 }
 
-/** Issue a ticket holder's game seed for the current bucket. Throws ClaimError when refused. */
-export async function issueGame(secretKey: string, req: GameRequest, now = Date.now(), eligibility?: { networks: readonly KnownNetwork[]; fetchFn: typeof fetch }): Promise<GameTicket> {
+/**
+ * Issue a ticket holder's game seed for the current bucket, for the round the contract is in now and with
+ * its deadline (read from the chain; tests without `eligibility` pass `round` instead). Refused once the
+ * round's deadline has passed: a game seeded then could not count for it. Throws ClaimError when refused.
+ */
+export async function issueGame(secretKey: string, req: GameRequest, now = Date.now(), eligibility?: { networks: readonly KnownNetwork[]; fetchFn: typeof fetch }, round?: RoundState): Promise<GameTicket> {
   const bad = checkGameRequest(req);
   if (bad) throw new ClaimError(bad);
+  if (eligibility) {
+    const net = networkFor(req, eligibility.networks);
+    if (!net) throw new ClaimError("unknown chain or contract");
+    round = (await roundState(net, eligibility.fetchFn)) ?? undefined;
+    if (!round) throw new ClaimError("round check unavailable");
+  }
+  if (!round) throw new ClaimError("round check unavailable");
+  if (round.round !== req.round) throw new ClaimError("bad round: the contract is in another round");
+  const started = Math.floor(now / 1000);
+  if (started >= round.ends) throw new ClaimError("the round is over");
   if (eligibility) {
     const refusal = await checkEligibility(req, eligibility.networks, eligibility.fetchFn);
     if (refusal) throw new ClaimError(refusal);
   }
-  const g = { chainId: req.chainId, contract: req.contract, player: req.player, round: req.round, started: Math.floor(now / 1000) };
-  return { round: req.round, started: g.started, seed: gameSeed(secretKey, g), tag: gameTag(secretKey, g) };
+  const g = { chainId: req.chainId, contract: req.contract, player: req.player, round: req.round, started, ends: round.ends };
+  return { round: req.round, started, ends: round.ends, seed: gameSeed(secretKey, g), tag: gameTag(secretKey, g) };
 }
 
 /**
@@ -263,9 +332,10 @@ export async function issueGame(secretKey: string, req: GameRequest, now = Date.
  * the ticket. So the randomness is never more than about one chunk ahead of real play.
  */
 export function issueChunk(secretKey: string, req: ChunkRequest, now = Date.now()): { chunk: number; seed: number } {
-  const bad = checkGameRequest(req) ?? (!Number.isInteger(req.started) || req.started < 0 ? "bad start time" : null) ?? (!Number.isInteger(req.chunk) || req.chunk < 1 ? "bad chunk" : null) ?? (typeof req.log !== "string" ? "bad input log" : null);
+  const bad = checkGameRequest(req) ?? checkStart(req) ?? (!Number.isInteger(req.chunk) || req.chunk < 1 ? "bad chunk" : null) ?? (typeof req.log !== "string" ? "bad input log" : null);
   if (bad) throw new ClaimError(bad);
   if (typeof req.tag !== "string" || req.tag !== gameTag(secretKey, req)) throw new ClaimError("bad game ticket");
+  if (Math.floor(now / 1000) > req.ends + CHUNK_LATE_S) throw new ClaimError("the round is over");
   const bound = (req.chunk - 1) * CHUNK_TICKS;
   let log: number[];
   try { log = decodeLog(req.log, Math.min(MAX_TICKS, bound)); } catch (e) { throw new ClaimError((e as Error).message); }
@@ -276,6 +346,11 @@ export function issueChunk(secretKey: string, req: ChunkRequest, now = Date.now(
   const digest = chunkDigests(log, req.chunk - 1)[req.chunk - 1]!;
   return { chunk: req.chunk, seed: chunkSeed(secretKey, req, req.chunk, digest) };
 }
+
+const checkStart = (req: { started: unknown; ends: unknown }): string | null =>
+  !Number.isInteger(req.started) || (req.started as number) < 0 ? "bad start time"
+  : !Number.isInteger(req.ends) || (req.ends as number) <= (req.started as number) ? "bad round end"
+  : null;
 
 /** Whether a game of `ticks` ticks could have been played between `started` and `now` (seconds). */
 export function checkTiming(started: number, ticks: number, now: number): string | null {
@@ -291,14 +366,16 @@ export function checkClaim(req: AttestRequest, seed: number, log?: number[], chu
   const bad = checkGameRequest(req);
   if (bad) return bad;
   if (!Number.isInteger(req.score) || req.score < 0) return "bad score";
-  if (!Number.isInteger(req.started) || req.started < 0) return "bad start time";
+  const start = checkStart(req);
+  if (start) return start;
   if (typeof req.log !== "string") return "bad input log";
   if (!log) {
     try { log = decodeLog(req.log, MAX_TICKS); } catch (e) { return (e as Error).message; }
   }
   // Exactly one game: it must end on the last input, under the seed that is signed. replay() stops
   // stepping at game over, so a restart smuggled into the log can neither run nor change the seed.
-  const { sim, consumed } = replay(seed, log, chunkSeeds);
+  // A staked game's time limit is the round's deadline (roundTicks), so the replay ends where the game did.
+  const { sim, consumed } = replay(seed, log, chunkSeeds, chunkSeeds ? roundTicks(req.started, req.ends) : null);
   if (sim.phase !== "gameover") return "the game did not end";
   if (consumed !== log.length) return "input after the game ended";
   if (sim.seed !== seed) return "the game changed seed";
@@ -312,7 +389,7 @@ export function checkClaim(req: AttestRequest, seed: number, log?: number[], chu
  * then the replay.
  */
 export async function attest(secretKey: string, req: AttestRequest, now = Date.now(), eligibility?: { networks: readonly KnownNetwork[]; fetchFn: typeof fetch }): Promise<Attestation> {
-  const bad = checkGameRequest(req) ?? (!Number.isInteger(req.started) || req.started < 0 ? "bad start time" : null) ?? (typeof req.log !== "string" ? "bad input log" : null);
+  const bad = checkGameRequest(req) ?? checkStart(req) ?? (typeof req.log !== "string" ? "bad input log" : null);
   if (bad) throw new ClaimError(bad);
   if (typeof req.tag !== "string" || req.tag !== gameTag(secretKey, req)) throw new ClaimError("bad game ticket");
   let log: number[];

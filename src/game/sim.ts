@@ -58,7 +58,7 @@ export type GameEvent =
   | { type: "hit"; livesLeft: number }
   | { type: "wave"; wave: number }
   | { type: "life"; lives: number }
-  | { type: "gameover"; score: number; wave: number };
+  | { type: "gameover"; score: number; wave: number; timeUp: boolean };
 
 export const SHOT_RECT = { w: 2, h: 10 };
 
@@ -107,6 +107,12 @@ function createBunkers(): Bunker[] {
  */
 export const CHUNK_TICKS = 900;
 
+/**
+ * The time limit, in ticks, of a staked game whose seed was issued at `started` in a round ending at `ends`
+ * (unix seconds): the game cannot run past the round's deadline. The page and the verifier both use this.
+ */
+export const roundTicks = (started: number, ends: number): number => Math.max(1, (ends - started) * 60);
+
 export class Sim {
   phase: Phase = "intro";
   score = 0;
@@ -132,8 +138,18 @@ export class Sim {
   nextLife = EXTRA_LIFE_EVERY;
   /** Seed of the current game. The generator restarts from it in startGame, so a recorded game replays exactly. */
   seed = 0;
-  /** Asked at every game start for the verifier's seed (ticket holders); null = a random seed and an unchunked game. */
-  seedProvider: (() => number | null) | null = null;
+  /**
+   * Asked at every game start for the verifier's seed and the game's time limit in ticks (ticket holders);
+   * null = a random seed and an unchunked game with no limit.
+   */
+  seedProvider: (() => { seed: number; limit: number | null } | null) | null = null;
+  /**
+   * A staked game ends after this many recorded ticks: the round's deadline, counted from when its seed was
+   * issued (the verifier puts it in the ticket). So no game played past the deadline can count for the round.
+   */
+  timeLimit: number | null = null;
+  /** Whether the last game ended at its time limit rather than with the last life. */
+  timeUp = false;
   /** Whether this game reseeds every CHUNK_TICKS from `chunkSeeds` (staked games; see CHUNK_TICKS). */
   chunked = false;
   /** chunkSeeds[k] seeds chunk k (k >= 1; chunk 0 runs on `seed`), filled in as the verifier issues them. */
@@ -182,14 +198,20 @@ export class Sim {
     return { x: this.bank.x, y: BANK_Y, w: BANK_SIZE.w * PX, h: BANK_SIZE.h * PX };
   }
 
-  /** With no arguments, asks `seedProvider`: a provided seed makes a chunked game, none a random unchunked one. */
-  startGame(seed?: number, chunked = false): void {
+  /**
+   * With no arguments, asks `seedProvider`: a provided seed makes a chunked game with its time limit, none a
+   * random unchunked one.
+   */
+  startGame(seed?: number, chunked = false, limit: number | null = null): void {
     if (seed === undefined) {
       const provided = this.seedProvider?.() ?? null;
-      seed = provided ?? randomSeed();
+      seed = provided?.seed ?? randomSeed();
       chunked = provided !== null;
+      limit = provided?.limit ?? null;
     }
     this.seed = seed;
+    this.timeLimit = limit;
+    this.timeUp = false;
     this.prng = seed | 0;
     this.chunked = chunked;
     this.chunkSeeds = [];
@@ -232,7 +254,15 @@ export class Sim {
     if (this.awaitingChunk !== null) return;
     if (this.chunked && this.recording && this.log.length > 0 && this.log.length % CHUNK_TICKS === 0) this.prng = this.chunkSeeds[this.log.length / CHUNK_TICKS]! | 0;
     this.tick++;
-    if (this.recording) this.log.push(encodeInput(input));
+    if (this.recording) {
+      this.log.push(encodeInput(input));
+      // Time up: the tick that reaches the limit is recorded but not played.
+      if (this.timeLimit !== null && this.log.length >= this.timeLimit) {
+        this.timeUp = true;
+        this.endGame();
+        return;
+      }
+    }
     switch (this.phase) {
       case "intro":
         if (input.start) this.phase = "title";
@@ -422,7 +452,7 @@ export class Sim {
   private endGame(): void {
     this.recording = false;
     this.phase = "gameover";
-    this.events.push({ type: "gameover", score: this.score, wave: this.wave });
+    this.events.push({ type: "gameover", score: this.score, wave: this.wave, timeUp: this.timeUp });
   }
 
   /** Erase a blob of bunker cells where a shot lands. Returns true if anything was hit. */
@@ -521,9 +551,9 @@ export function decodeLog(text: string, maxTicks = 1_000_000): number[] {
  * input hidden in the log cannot begin a second game under another seed; `consumed` says how many
  * inputs were used, and a verifier requires it to equal the log length (no input after the end).
  */
-export function replay(seed: number, log: readonly number[], chunkSeeds?: readonly number[]): { sim: Sim; consumed: number } {
+export function replay(seed: number, log: readonly number[], chunkSeeds?: readonly number[], limit: number | null = null): { sim: Sim; consumed: number } {
   const sim = new Sim();
-  sim.startGame(seed, chunkSeeds !== undefined);
+  sim.startGame(seed, chunkSeeds !== undefined, limit);
   if (chunkSeeds) sim.chunkSeeds = [...chunkSeeds];
   let consumed = 0;
   for (const code of log) {

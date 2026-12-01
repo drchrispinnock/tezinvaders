@@ -15,14 +15,17 @@ export interface Attestation {
   verifier: string;
 }
 
-/** A game's seed from the verifier, the time it was issued (unix seconds) and the verifier's tag over it. */
-export interface GameTicket { round: number; started: number; seed: number; tag: string }
+/**
+ * A game's seed from the verifier, the time it was issued and the round's deadline (unix seconds), and the
+ * verifier's tag over them. The game ends at the deadline (roundTicks in sim.ts).
+ */
+export interface GameTicket { round: number; started: number; ends: number; seed: number; tag: string }
 
 /** A finished game: the ticket it was played with (null: a random seed, so not submittable) and its inputs. */
 export interface GameRecord { ticket: GameTicket | null; log: string }
 
 const isTicket = (t: Partial<GameTicket>): t is GameTicket =>
-  Number.isInteger(t.round) && Number.isInteger(t.started) && Number.isInteger(t.seed) && t.seed! >= 0 && t.seed! <= 0xffffffff && typeof t.tag === "string" && /^[0-9a-f]{32}$/.test(t.tag);
+  Number.isInteger(t.round) && Number.isInteger(t.started) && Number.isInteger(t.ends) && t.ends! > t.started! && Number.isInteger(t.seed) && t.seed! >= 0 && t.seed! <= 0xffffffff && typeof t.tag === "string" && /^[0-9a-f]{32}$/.test(t.tag);
 
 /** The seed for the connected ticket holder's next game in `round`. */
 export async function requestGame(player: string, round: number, fetchFn: typeof fetch = fetch): Promise<GameTicket> {
@@ -51,6 +54,9 @@ export function verifierReason(error: string | undefined, status: number): strin
   if (/input log/.test(e)) return "the verifier could not read the game recording";
   if (/sooner than it can be played/.test(e)) return "the verifier saw the game finish sooner than it can be played";
   if (/seed is too old|from the future/.test(e)) return "the game's seed has expired; play a new game";
+  if (/round is over/.test(e)) return "the round is over; games count again once the next round starts";
+  if (/round check unavailable/.test(e)) return "the verifier cannot reach the chain right now; try again shortly";
+  if (/another round/.test(e)) return "the round has just changed; try again in a minute";
   if (/bad game ticket/.test(e)) return "the verifier did not recognise the game's seed";
   if (status === 429) return "too many requests to the verifier; try again in a minute";
   if (/no ticket/.test(e)) return "the verifier sees no ticket for this round yet; try again in a minute";
@@ -77,7 +83,7 @@ export async function requestChunk(player: string, ticket: GameTicket, chunk: nu
   const res = await fetchFn(`${config.verifierUrl}/chunk`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chainId: config.chainId, contract: config.contractAddress, player, round: ticket.round, started: ticket.started, tag: ticket.tag, chunk, log: prefix }),
+    body: JSON.stringify({ chainId: config.chainId, contract: config.contractAddress, player, round: ticket.round, started: ticket.started, ends: ticket.ends, tag: ticket.tag, chunk, log: prefix }),
     signal: AbortSignal.timeout(10_000),
   });
   const body = (await res.json().catch(() => ({}))) as { chunk?: unknown; seed?: unknown; error?: string };
@@ -94,7 +100,7 @@ export async function requestAttestation(player: string, score: number, game: Ga
   const res = await fetchFn(`${config.verifierUrl}/attest`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chainId: config.chainId, contract: config.contractAddress, player, score, round: t.round, started: t.started, tag: t.tag, log: game.log }),
+    body: JSON.stringify({ chainId: config.chainId, contract: config.contractAddress, player, score, round: t.round, started: t.started, ends: t.ends, tag: t.tag, log: game.log }),
   });
   const body = (await res.json().catch(() => ({}))) as Partial<Attestation> & { error?: string };
   if (!res.ok) {

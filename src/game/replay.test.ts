@@ -93,6 +93,22 @@ describe("chunked games", () => {
     expect(sim.log.length).toBe(CHUNK_TICKS + 50);
   });
 
+  it("ends a game with a time limit at the limit, and replays it to the same end", () => {
+    const sim = new Sim();
+    sim.startGame(42, true, CHUNK_TICKS + 300);
+    play(sim, 60_000, (k) => k * 1000 + 1);
+    expect(sim.phase).toBe("gameover");
+    expect(sim.timeUp).toBe(true);
+    expect(sim.log.length).toBe(CHUNK_TICKS + 300);
+    expect(sim.events.at(-1)).toMatchObject({ type: "gameover", timeUp: true });
+    const again = replay(42, sim.log, sim.chunkSeeds, CHUNK_TICKS + 300);
+    expect(again.sim.score).toBe(sim.score);
+    expect(again.sim.timeUp).toBe(true);
+    expect(again.consumed).toBe(sim.log.length);
+    // Without the limit the same inputs run on: the replay does not end there.
+    expect(replay(42, sim.log, sim.chunkSeeds).sim.phase).not.toBe("gameover");
+  });
+
   it("replays exactly with the same chunk seeds, and differently with others", () => {
     const sim = new Sim();
     sim.startGame(42, true);
