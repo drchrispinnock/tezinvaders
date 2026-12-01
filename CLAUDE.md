@@ -316,11 +316,16 @@ reseeded from `Sim.chunkSeeds[k]`, which the verifier issues during play (`POST 
 `Sim.awaitingChunk` names a chunk whose seed has not arrived, `step()` does nothing until it has, and
 the renderer shows WAITING FOR THE VERIFIER. Free play is unchunked.
 Seeds come from the verifier. `POST /game {chainId, contract, player, round}` (after the eligibility
-check below) answers `{round, started, seed, tag}`: `started` is the time of issue (unix seconds),
+check below, and after reading the contract's round and `round_ends` from the RPC, its fallbacks, then
+TzKT: `roundState`, refused with "the round is over" once the deadline has passed, or when `round` is not
+the contract's) answers `{round, started, ends, seed, tag}`: `started` is the time of issue (unix seconds),
+`ends` the round's deadline, which is the game's time limit (`roundTicks(started, ends)`, `Sim.timeLimit`:
+the game stops there with ROUND OVER, `Sim.timeUp`, counting down in its last minute, and the replay
+stops at the same tick), so no game played after the deadline can count for the round;
 `seed` a keyed Blake2b of (chain, contract, player, round, `started` / 300) under a key derived from the
 verifier's secret key (`gameSeed`), so nobody can know a seed before it is issued and a player gets at
 most one new seed per 5 minutes (asking again in the bucket gives the same seed), and `tag` the
-verifier's MAC over `started` (`gameTag`), so the request cannot move it. `main.ts` keeps a ticket
+verifier's MAC over `started` and `ends` (`gameTag`), so the request cannot move them. `main.ts` keeps a ticket
 ready (`fetchNextGame`: fetched ahead because game starts are synchronous, refreshed every 4 minutes,
 at every game start and when the round changes, with a 30 s back-off after a refusal) and installs
 `nextSeed()` as `Sim.seedProvider`; the HUD says STAKED only for a game started with it. During play,
@@ -329,7 +334,8 @@ game reaches the start of chunk k - 1, sending the inputs up to there: the seed 
 the ticket, k, and a chained digest of those inputs (`chunkSeed`, `chunkDigests`), so the randomness
 is never known more than about a chunk ahead of real play and changing an earlier input changes all
 that follows. The verifier answers only once (k - 1) * 15 s (less 2 s) have passed since the ticket
-(`issueChunk`), and at most `ASKS_PER_CHUNK` (3) times per game and chunk per hour. At attestation it
+(`issueChunk`), not after `ends` + `CHUNK_LATE_S` (30 s), so a game paused across the deadline cannot go
+on, and at most `ASKS_PER_CHUNK` (3) times per game and chunk per hour. At attestation it
 recomputes every chunk seed from the log (`chunkSeedsFor`) and replays with them. The finished
 game is `pendingGame = {ticket, log}`; on "Submit score" or "Claim door" it POSTs `{chainId, contract,
 player, score, round, started, tag, log}` to `/attest` (`src/chain/verifier.ts`). The verifier
