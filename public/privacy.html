@@ -51,9 +51,11 @@
   <p><strong>Your IP address, briefly.</strong> To stop the verifier being flooded, it counts requests per IP address (for IPv6,
   per network prefix) and per game, in a database that deletes each count automatically, normally within a few hours and at
   most two days. Legal basis: our legitimate interest in keeping the service available and fair.</p>
-  <p><strong>On your device.</strong> The site stores your sound on/off choice in your browser, and the wallet connection
-  software (Octez Connect) stores your wallet pairing there so you stay connected. Neither is sent to us. Clearing the site's
-  data in your browser removes both.</p>
+  <p><strong>On your device.</strong> The site stores your sound on/off choice in your browser, and your last finished game
+  in a round (your address, the score and the game's recorded inputs) for two hours, so a reload does not lose a score you have
+  not submitted yet; the game is only sent to the score verifier when you submit it or claim an Advent door. The wallet connection
+  software (Octez Connect) stores your wallet pairing there so you stay connected. None of this is sent to us otherwise. Clearing
+  the site's data in your browser removes all of it.</p>
   <p>The verifier decides automatically whether a recorded game really produced the score claimed. This only determines
   whether a score is accepted for the leaderboard; it has no legal or similarly significant effect on you.</p>
 

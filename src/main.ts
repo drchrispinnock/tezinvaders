@@ -10,6 +10,7 @@ import { BADGES } from "./chain/badges";
 import { Wallet, WrongNetwork } from "./chain/wallet";
 import { Game } from "./game/Game";
 import { Panel, type PanelState } from "./ui/panel";
+import { clearPending, loadPending, savePending } from "./chain/pending";
 
 const POLL_MS = 20_000;
 
@@ -26,18 +27,31 @@ const panelRoot = document.getElementById("panel") as HTMLElement;
 const wallet = new Wallet();
 const state: PanelState = { address: null, storage: null, scores: [], allTime: [], badges: null, nextGame: null, busy: false, status: "", error: false, pendingScore: null, pendingGame: null, switching: null, tokens: new Set() };
 
+const browserStore = (): Storage | undefined => { try { return localStorage; } catch { return undefined; } };
+
+/** Bring back the connected player's finished game from before a reload (see pending.ts), unless one is already here. */
+function restorePending(): void {
+  if (!state.address || state.pendingGame || !hasContract()) return;
+  const saved = loadPending(browserStore(), config.chainId, config.contractAddress, state.address);
+  if (saved) { state.pendingScore = saved.score; state.pendingGame = saved.game; }
+}
+
 /** The ticket of the game being played (null: random seed, free play). */
 let playing: GameTicket | null = null;
 
 const game = new Game(canvas, (e) => {
   if (e.type === "start") {
     state.pendingScore = null;
+    state.pendingGame = null;
+    clearPending(browserStore(), config.chainId, config.contractAddress);
     playing = state.nextGame && game.sim.seed === state.nextGame.seed ? state.nextGame : null;
     void fetchNextGame(true);
   }
   if (e.type === "gameover") {
     state.pendingScore = e.score;
     state.pendingGame = { ticket: playing, log: encodeLog(game.sim.log) };
+    // A staked game survives a reload, so its score can still be submitted and its door claimed.
+    if (playing && state.address) savePending(browserStore(), config.chainId, config.contractAddress, { player: state.address, score: e.score, game: state.pendingGame });
   }
   if (e.type === "gameover" || e.type === "start") refreshPanel();
 });
@@ -295,8 +309,8 @@ const panel = new Panel(panelRoot, {
   },
 });
 
-wallet.onAccountChange = (address) => { state.address = address; state.badges = null; state.tokens = new Set(); state.nextGame = null; lastFetch = 0; refreshPanel(); void loadStorage(); };
+wallet.onAccountChange = (address) => { state.address = address; restorePending(); state.badges = null; state.tokens = new Set(); state.nextGame = null; lastFetch = 0; refreshPanel(); void loadStorage(); };
 refreshPanel();
-wallet.restore().then((address) => { state.address = address; return loadStorage(); }).catch(() => undefined);
+wallet.restore().then((address) => { state.address = address; restorePending(); return loadStorage(); }).catch(() => undefined);
 loadStorage();
 setInterval(loadStorage, POLL_MS);

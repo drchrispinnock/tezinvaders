@@ -1,6 +1,6 @@
 import { ADVENT_DAYS, ADVENT_THRESHOLD, adventDay, adventImageUrl } from "../chain/advent";
 import { BADGES, CHAMPION, badgeDataUri, badgeFor } from "../chain/badges";
-import { CHAINS, DEFAULT_NETWORK, LAYERS, LAYER_SWITCH, config, hasContract, isLayer, networkFor, pathFor, shortAddress, type NetworkName } from "../chain/config";
+import { CHAINS, DEFAULT_NETWORK, LAYERS, NETWORKS, LAYER_SWITCH, config, hasContract, isLayer, networkFor, pathFor, shortAddress, type NetworkName } from "../chain/config";
 import { ROUND_GRACE_S, roundOver, roundSettleable, type GameStorage, type PlayerState, type ScoreEntry } from "../chain/contract";
 import type { GameRecord, GameTicket } from "../chain/verifier";
 import { aliasOf } from "../chain/tzkt";
@@ -156,7 +156,7 @@ export class Panel {
     let poolHtml: string;
     if (!hasContract()) {
       poolHtml = config.network !== DEFAULT_NETWORK
-        ? `<p class="muted">${config.label} is coming soon. Free play here; <a href="${pathFor(DEFAULT_NETWORK)}">play the rounds on Shadownet</a>.</p>`
+        ? `<p class="muted">${config.label} is coming soon. Free play here; <a href="${pathFor(DEFAULT_NETWORK)}">play the rounds on ${NETWORKS[DEFAULT_NETWORK]?.label ?? "the main network"}</a>.</p>`
         : `<p class="muted">No contract configured on ${config.label}. Free play only.<br>
         Deploy <code>contract/tezinvaders.tz</code> and put the KT1 into <code>src/chain/networks.json</code>.</p>`;
     } else if (!s.storage) {
