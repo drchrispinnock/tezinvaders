@@ -10,7 +10,7 @@
     },
     {
       "name": "tezosx-mainnet", "chain": "mainnet", "layer": "l2", "label": "Tezos X Mainnet", "path": "/mainnet/tezosx",
-      "chainId": "NetXohUVN5QWR4f", "rpcUrl": "https://michelson.etherlink.mainnet.octez.io", "contractAddress": "",
+      "chainId": "NetXohUVN5QWR4f", "rpcUrl": "https://michelson.etherlink.mainnet.octez.io", "contractAddress": "KT1HLnad9ngCgwfpyS2dSjcvvwyuve6J8A85",
       "tzktApi": "https://api.etherlink.tzkt.io", "explorer": "https://etherlink.tzkt.io"
     },
     {

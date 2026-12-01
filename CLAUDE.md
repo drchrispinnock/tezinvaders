@@ -389,7 +389,7 @@ characters, so a borrowed TzKT name cannot pass for another account.
   INVALIDATE_PROFILE=home npm run deploy:aws` (`homes3` can only touch S3; `home` does
   CloudFormation, Lambda, CloudFront and Secrets Manager).
 - Contracts: one per entry in `src/chain/networks.json` (Shadownet L1, Tezos X Shadownet,
-  Ushuaianet, Quantumnet, Mainnet KT1SGeq5qgfZ7DaYMK6xuLGhb7QZEh4dXtUX with admin tz1b62PHgB7NXSsUK6Q6NkQXGEgwWhycE9TE, an encrypted key in the Signet wallet `~/.signet`, deployed with `contract/scripts/deploy-mainnet.sh`). `/` redirects to Mainnet.
+  Ushuaianet, Quantumnet, Mainnet KT1SGeq5qgfZ7DaYMK6xuLGhb7QZEh4dXtUX and Tezos X Mainnet KT1HLnad9ngCgwfpyS2dSjcvvwyuve6J8A85, both with admin tz1b62PHgB7NXSsUK6Q6NkQXGEgwWhycE9TE, an encrypted key in the Signet wallet `~/.signet`, deployed with `contract/scripts/deploy-mainnet.sh`). `/` redirects to Mainnet.
 - Verifier: Lambda stack `tezinvaders-verifier` in us-east-1, function URL
   https://hceez634lkfyr6ymke4z3i3cfm0cfxne.lambda-url.us-east-1.on.aws (`VITE_VERIFIER_URL`),
   keys in Secrets Manager `tezinvaders/verifier` (shared edsk plus Quantumnet's ML-DSA key).

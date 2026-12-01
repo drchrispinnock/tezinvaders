@@ -10,6 +10,8 @@ import { parseArgs } from "node:util";
 import michelCodec from "@tezos-x/octez.js-michel-codec";
 import { blake2b } from "@noble/hashes/blake2.js";
 const { packDataBytes } = michelCodec;
+import utils from "@tezos-x/octez.js-utils";
+const { encodeAddress, encodeKey } = utils;
 
 const { values: v } = parseArgs({ options: {
   rpc: { type: "string" }, "chain-id": { type: "string" }, contract: { type: "string" }, admin: { type: "string" }, verifier: { type: "string" },
@@ -42,16 +44,21 @@ if (hash !== expectedHash) fail("the deployed script is not the one the site pin
 // The storage in readable form (/script gives it optimised, addresses as bytes), as a flat comb: admin,
 // pending_admin, round, paused, round_ends, round_length, advent, verifier, … A comb may come as nested
 // Pairs, a flat Pair, or a sequence.
-type Node = { prim?: string; args?: Node[]; string?: string; int?: string } | Node[];
+type Node = { prim?: string; args?: Node[]; string?: string; int?: string; bytes?: string } | Node[];
 const flat = (n: Node): Node[] => {
   const items = Array.isArray(n) ? n : n.prim === "Pair" && n.args ? n.args : null;
   return items ? items.flatMap((a, i) => (i === items.length - 1 ? flat(a) : [a])) : [n];
 };
 const storage = await (await get(`/blocks/head/context/contracts/${v.contract}/storage`)).json() as Node;
-const s = flat(storage) as { prim?: string; string?: string; int?: string }[];
-if (s[0]?.string !== v.admin) fail("the admin is not the deployer");
+const s = flat(storage) as { prim?: string; string?: string; int?: string; bytes?: string }[];
+// Some nodes (Tezos X's) answer even this in optimised form: addresses and keys as bytes, timestamps as ints.
+const text = (n: { string?: string; bytes?: string } | undefined, decode: (hex: string) => string): string | undefined => {
+  if (n?.string !== undefined) return n.string;
+  try { return n?.bytes ? decode(n.bytes) : undefined; } catch { return undefined; }
+};
+if (text(s[0], encodeAddress) !== v.admin) fail("the admin is not the deployer");
 if (s[1]?.prim !== "None") fail("an admin handover is pending");
 if (s[2]?.int !== "1") fail("the contract is not at round 1");
 if (s[3]?.prim !== "False") fail("the contract is paused");
-if (s[7]?.string !== v.verifier) fail("the verifier key is not the expected one");
+if (text(s[7], encodeKey) !== v.verifier) fail("the verifier key is not the expected one");
 console.log(`checked on ${v.rpc}: script, admin, verifier and initial state are as deployed`);
