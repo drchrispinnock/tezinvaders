@@ -47,7 +47,7 @@ chain id, RPC, contract address, TzKT API and explorer (Tezos X entries are the 
 rollup's Michelson interface: same contracts, same tz keys, RPCs at
 michelson.etherlink.<chain>.octez.io). The URL picks the network: `/shadownet`,
 `/shadownet/tezosx`, `/mainnet`, `/mainnet/tezosx`; `/` and unknown paths redirect to the
-`default` entry (Shadownet until Mainnet is live). Adding a testnet is one JSON entry (its
+`default` entry (Mainnet since 2026-12-01). Adding a testnet is one JSON entry (its
 `name` must be an Octez Connect `NetworkType` value, or the entry sets `connectType: "custom"`
 and the wallet identifies the network by `rpcUrl`, as Quantumnet does, whose RPC must then match
 the wallet's own entry for it; `faucet` is optional and shown in the panel; `rpcFallbacks` lists other nodes the verifier asks
@@ -389,7 +389,7 @@ characters, so a borrowed TzKT name cannot pass for another account.
   INVALIDATE_PROFILE=home npm run deploy:aws` (`homes3` can only touch S3; `home` does
   CloudFormation, Lambda, CloudFront and Secrets Manager).
 - Contracts: one per entry in `src/chain/networks.json` (Shadownet L1, Tezos X Shadownet,
-  Ushuaianet, Quantumnet; Mainnet pending). `/` redirects to Shadownet until Mainnet is live.
+  Ushuaianet, Quantumnet, Mainnet KT1SGeq5qgfZ7DaYMK6xuLGhb7QZEh4dXtUX with admin tz1b62PHgB7NXSsUK6Q6NkQXGEgwWhycE9TE, an encrypted key in the Signet wallet `~/.signet`, deployed with `contract/scripts/deploy-mainnet.sh`). `/` redirects to Mainnet.
 - Verifier: Lambda stack `tezinvaders-verifier` in us-east-1, function URL
   https://hceez634lkfyr6ymke4z3i3cfm0cfxne.lambda-url.us-east-1.on.aws (`VITE_VERIFIER_URL`),
   keys in Secrets Manager `tezinvaders/verifier` (shared edsk plus Quantumnet's ML-DSA key).

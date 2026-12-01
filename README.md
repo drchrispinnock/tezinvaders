@@ -119,7 +119,7 @@ five tokens with `set_token_metadata` (see `CLAUDE.md`).
 
 Each network has its own URL: `/shadownet`, `/shadownet/tezosx` (Tezos X, the Etherlink
 rollup's Michelson interface, which runs the same contract), `/mainnet`, `/mainnet/tezosx`;
-`/` redirects to Shadownet until Mainnet is live. The panel's network dropdown and L1 / L2
+`/` redirects to Mainnet. The panel's network dropdown and L1 / L2
 toggle just navigate between them. Networks, RPCs and contract addresses are listed in
 `src/chain/networks.json`. To add a testnet, add an entry (its `name` must be an Octez Connect
 network type, or set `connectType: "custom"` for a testnet Octez Connect has no name for and the

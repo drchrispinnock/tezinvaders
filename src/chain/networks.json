@@ -1,10 +1,10 @@
 {
-  "default": "shadownet",
+  "default": "mainnet",
   "layerSwitch": true,
   "networks": [
     {
       "name": "mainnet", "chain": "mainnet", "layer": "l1", "label": "Mainnet", "path": "/mainnet",
-      "chainId": "NetXdQprcVkpaWU", "rpcUrl": "https://rpc.tzbeta.net", "contractAddress": "",
+      "chainId": "NetXdQprcVkpaWU", "rpcUrl": "https://rpc.tzbeta.net", "contractAddress": "KT1SGeq5qgfZ7DaYMK6xuLGhb7QZEh4dXtUX",
       "rpcFallbacks": ["https://rpc.tzkt.io/mainnet"],
       "tzktApi": "https://api.tzkt.io", "explorer": "https://tzkt.io"
     },
