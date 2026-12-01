@@ -101,10 +101,12 @@ type Answer = "yes" | "no" | "unknown";
 /** TzKT's view: is the player a key of the current scores big map? */
 async function tzktHasTicket(net: KnownNetwork, player: string, fetchFn: typeof fetch): Promise<Answer> {
   try {
-    const res = await fetchFn(`${net.tzktApi}/v1/contracts/${net.contractAddress}/bigmaps/scores/keys/${player}?select=active`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
+    // The single-key endpoint ignores `select` and answers with the key object ({ key, value, active, … }).
+    const res = await fetchFn(`${net.tzktApi}/v1/contracts/${net.contractAddress}/bigmaps/scores/keys/${player}`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
     if (res.status === 204 || res.status === 404) return "no";
     if (!res.ok) return "unknown";
-    const active = await res.json();
+    const body = (await res.json()) as { active?: unknown } | null;
+    const active = body && typeof body === "object" ? body.active : undefined;
     return active === true ? "yes" : active === false ? "no" : "unknown";
   } catch { return "unknown"; }
 }

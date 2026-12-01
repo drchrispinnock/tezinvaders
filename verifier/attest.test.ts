@@ -198,10 +198,12 @@ describe("eligibility before replay", () => {
   it("refuses unknown contracts and ticketless players without replaying, and lets ticket holders through", async () => {
     const { req, at } = await played(1);
     const other = { ...req, contract: "KT1SoXm3n9eds9eQXRFkTUTY8cq3UvkriYmo" };
-    await expect(attest(SK, { ...other, tag: gameTag(SK, other) }, at, { networks: nets, fetchFn: fake(200, true) })).rejects.toThrow("unknown chain or contract");
+    await expect(attest(SK, { ...other, tag: gameTag(SK, other) }, at, { networks: nets, fetchFn: fake(200, { key: TZ, value: "0", active: true }) })).rejects.toThrow("unknown chain or contract");
     await expect(attest(SK, req, at, { networks: nets, fetchFn: fake(204) })).rejects.toThrow("no ticket");
-    await expect(attest(SK, req, at, { networks: nets, fetchFn: fake(200, false) })).rejects.toThrow("no ticket");
-    expect((await attest(SK, req, at, { networks: nets, fetchFn: fake(200, true) })).proof.startsWith("edsig")).toBe(true);
+    await expect(attest(SK, req, at, { networks: nets, fetchFn: fake(200, { key: TZ, value: "0", active: false }) })).rejects.toThrow("no ticket");
+    expect((await attest(SK, req, at, { networks: nets, fetchFn: fake(200, { key: TZ, value: "0", active: true }) })).proof.startsWith("edsig")).toBe(true);
+    // a bare boolean (what `?select=active` would give, but TzKT ignores it here) is not a "yes"
+    await expect(attest(SK, req, at, { networks: nets, fetchFn: fake(200, true) })).rejects.toThrow("ticket check unavailable");
     // nobody answering fails closed: an outage must not open the replay to everyone
     await expect(attest(SK, req, at, { networks: nets, fetchFn: fake(503) })).rejects.toThrow("ticket check unavailable");
   });
