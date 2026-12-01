@@ -13,14 +13,15 @@
 // public half of VERIFIER_SECRET_KEY (verifier/keygen.ts makes a pair; the admin sets it with set_verifier).
 
 // The octez.js packages are CommonJS to Node, so they are default-imported and destructured.
-import michelCodec, { type MichelsonData, type MichelsonType } from "@tezos-x/octez.js-michel-codec";
+import type { MichelsonData, MichelsonType } from "@tezos-x/octez.js-michel-codec";
 import signer from "@tezos-x/octez.js-signer";
 import utils from "@tezos-x/octez.js-utils";
-const { packDataBytes } = michelCodec;
 const { InMemorySigner } = signer;
 const { encodeExpr } = utils;
 import { blake2b } from "@noble/hashes/blake2.js";
 import { CHUNK_TICKS, decodeLog, replay, roundTicks } from "../src/game/sim.ts";
+// michel-codec alone cannot pack tz4 (BLS) addresses; packData can.
+import { packData } from "../src/chain/packer.ts";
 
 export const ATTESTATION_TTL_S = 15 * 60;
 /**
@@ -177,7 +178,7 @@ async function rpcHasTicket(rpcUrl: string, net: KnownNetwork, player: string, f
     if (!res.ok) return "unknown";
     const id = flatComb((await res.json()) as Micheline)[SCORES_FIELD]?.int;
     if (!id || !/^\d+$/.test(id)) return "unknown";
-    const key = encodeExpr(packDataBytes({ string: player }, { prim: "address" }).bytes);
+    const key = encodeExpr(packData({ string: player }, { prim: "address" }));
     const entry = await fetchFn(`${head}/big_maps/${id}/${key}`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
     return entry.ok ? "yes" : entry.status === 404 ? "no" : "unknown";
   } catch { return "unknown"; }
@@ -228,7 +229,7 @@ export function attestationBytes(c: Claim): string {
       { prim: "Pair", args: [{ prim: "Pair", args: [{ string: c.player }, { int: String(c.score) }] }, { prim: "Pair", args: [{ int: String(c.expires) }, { prim: "Pair", args: [{ int: String(c.round) }, { int: String(c.started) }] }] }] },
     ],
   };
-  return packDataBytes(data, ATTESTATION_TYPE).bytes;
+  return packData(data, ATTESTATION_TYPE);
 }
 
 /** Sign a claim with the verifier's edsk; returns the edsig the contract expects. */

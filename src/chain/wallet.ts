@@ -1,5 +1,6 @@
 import { BeaconEvent, NetworkType, defaultEventCallbacks } from "@tezos-x/octez.connect-sdk";
 import { TezosToolkit } from "@tezos-x/octez.js";
+import { LocalPacker } from "./packer";
 import { BeaconWallet } from "@tezos-x/octez.js-dapp-wallet";
 import { NETWORKS, config } from "./config";
 
@@ -29,8 +30,18 @@ function isForeign(network: { type: string; rpcUrl?: string }): boolean {
  * for reads before any wallet is connected. The client is bound to one network for the
  * page's lifetime; switching networks reloads the page (see main.ts).
  */
+/**
+ * Big-map keys are packed in the page, not by the node: octez.js asks POST helpers/scripts/pack_data by
+ * default, which some public RPCs refuse (rpc.tzbeta.net, Mainnet's, answers 401), and then no ticket,
+ * best or badge can be read. LocalPacker also handles tz4 addresses, which michel-codec alone cannot.
+ */
+function withLocalPacker(tezos: TezosToolkit): TezosToolkit {
+  tezos.setPackerProvider(new LocalPacker());
+  return tezos;
+}
+
 export class Wallet {
-  readonly tezos = new TezosToolkit(config.rpcUrl);
+  readonly tezos = withLocalPacker(new TezosToolkit(config.rpcUrl));
   private readonly provider: BeaconWallet;
   /** Set while a connect is in flight; called when the player closes the pairing dialog. */
   private onPairingAborted: (() => void) | null = null;
