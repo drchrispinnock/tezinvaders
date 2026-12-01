@@ -255,8 +255,8 @@ const panel = new Panel(panelRoot, {
     const a = await requestAttestation(player, score, game);
     setStatus(`Submitting score ${score}…`);
     const hash = await submitScore(wallet.tezos, a.score, a.expires, game.ticket!.started, a.proof);
-    state.pendingScore = null;
-    state.pendingGame = null;
+    // The game stays pending: its Advent door can still be claimed with it. The Submit button goes by itself,
+    // since the score is no longer above the one on chain.
     const before = state.badges?.owned ?? new Set<number>();
     await loadStorage();
     const earned = BADGES.filter((b) => state.badges?.owned.has(b.id) && !before.has(b.id));
