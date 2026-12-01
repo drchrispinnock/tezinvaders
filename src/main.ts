@@ -55,7 +55,7 @@ document.body.classList.toggle("l2", onL2);
 if (onL2) document.querySelector<HTMLLinkElement>("link[rel=icon]")?.setAttribute("href", `${import.meta.env.BASE_URL}tezos-x.svg`);
 
 function refreshPanel(): void {
-  // STAKED only for a game that can be submitted: during one, whether it started with the verifier's seed;
+  // The gold mark (staked) only for a game that can be submitted: during one, whether it started with the verifier's seed;
   // between games, whether the next one will (a ticket and a seed in hand).
   const inGame = !["intro", "title", "gameover"].includes(game.sim.phase);
   game.staked = inGame ? playing !== null : holdsTicket() && usable(state.nextGame);

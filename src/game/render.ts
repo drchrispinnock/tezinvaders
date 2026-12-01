@@ -137,11 +137,9 @@ export class Renderer {
       this.drawShip(30 + i * (lifeW + 8), HEIGHT - 24, LIFE_SCALE);
     }
     if (staked) {
+      // A game that counts for the round shows the gold mark alone (no word), FREE PLAY otherwise.
       const markH = 13;
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#ffd34d";
       const xW = this.layer2 ? 9 : 0;
-      ctx.fillText("STAKED", WIDTH - 12 - xW - logoWidth(markH) - 6, HEIGHT - 10);
       this.drawMark(WIDTH - 12 - xW - logoWidth(markH), HEIGHT - 10 - markH + 1, markH, "#ffd34d");
     } else {
       ctx.textAlign = "right";

@@ -121,7 +121,7 @@ The game is split so the rules can be unit tested without a DOM:
   pixels per sprite pixel (2). Invader glyphs are 16×16 with no legs row; both animation frames
   are the same glyph. `ROW_KINDS` is the formation top to bottom.
 - `logo.ts` — the official Tezos ꜩ mark as an SVG path drawn through `Path2D`, so it is vector
-  and crisp at any size: on the cannon's slab, the lives in the HUD, the title and the STAKED
+  and crisp at any size: on the cannon's slab, the lives in the HUD, the title and the staked
   badge. `public/tezos.svg` is the same path for the favicon and panel header.
 - `render.ts` — draws a `Sim` onto the canvas each animation frame; purely a function of state.
   The backing store is sized to `devicePixelRatio` (re-fitted on `resize`) while all drawing
@@ -328,7 +328,7 @@ most one new seed per 5 minutes (asking again in the bucket gives the same seed)
 verifier's MAC over `started` and `ends` (`gameTag`), so the request cannot move them. `main.ts` keeps a ticket
 ready (`fetchNextGame`: fetched ahead because game starts are synchronous, refreshed every 4 minutes,
 at every game start and when the round changes, with a 30 s back-off after a refusal) and installs
-`nextSeed()` as `Sim.seedProvider`; the HUD says STAKED only for a game started with it. During play,
+`nextSeed()` as `Sim.seedProvider`; the HUD shows the gold ꜩ (no longer the word STAKED) only for a game started with it. During play,
 `feedChunks()` (every 500 ms) asks `POST /chunk {…ticket, chunk: k, log}` for chunk k as soon as the
 game reaches the start of chunk k - 1, sending the inputs up to there: the seed is a keyed Blake2b of
 the ticket, k, and a chained digest of those inputs (`chunkSeed`, `chunkDigests`), so the randomness
