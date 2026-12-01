@@ -83,7 +83,7 @@ One static target:
 
 - Mobile: the layout stacks under 640px with safe-area padding; `public/manifest.webmanifest`
   and `public/icons/` (the ꜩ mark rendered to PNG) make "Add to Home Screen" a standalone app.
-  Wallet pairing on phones is untested: it needs a mobile wallet that speaks Octez Connect.
+  Wallet pairing on phones works (tested by the user): it needs a mobile wallet that speaks Octez Connect.
 - **AWS**: `deploy/aws-site.yml` (CloudFormation: private S3 bucket + CloudFront with an
   Origin Access Control and a security-headers policy; no CSP yet, because Octez Connect
   pairing talks to relay hosts that would need listing). `deploy/aws-deploy.sh`
