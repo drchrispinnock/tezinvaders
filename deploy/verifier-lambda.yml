@@ -52,7 +52,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: tezinvaders-verifier
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Handler: lambda.handler
       Role: !GetAtt Role.Arn
       MemorySize: 1024
